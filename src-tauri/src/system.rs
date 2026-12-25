@@ -4,6 +4,8 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use karaoke_audio::devices::{AudioError, DeviceInfo, list_devices};
 use karaoke_audio::engine::{Engine, EngineConfig, EngineEvent, EngineStatus, Meters};
@@ -55,6 +57,9 @@ impl Audio for RealAudio {
 struct RealSound(Engine);
 
 impl Sound for RealSound {
+    fn play(&mut self) {
+        self.0.play();
+    }
     fn close_output(&mut self) {
         self.0.close_output();
     }
@@ -107,6 +112,8 @@ fn running_programs() -> Vec<String> {
     names
 }
 
+const GUARD_SETTLES: Duration = Duration::from_millis(150);
+
 /// The default speaker, with everything that gives it back should the app die.
 pub struct RealRouting {
     router: Router<WindowsEndpoints>,
@@ -133,14 +140,18 @@ impl RealRouting {
             .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
-    fn start_guard(&mut self) -> bool {
-        if !self.guard_runs() {
-            self.guard = Command::new(&self.guard_exe)
-                .args(["--pid", &std::process::id().to_string()])
-                .spawn()
-                .ok();
+    /// Whether a guard is running, after starting one if there was none.
+    fn keep_guard(&mut self) -> bool {
+        if self.guard_runs() {
+            return true;
         }
-        self.guard.is_some()
+        self.guard = Command::new(&self.guard_exe)
+            .args(["--pid", &std::process::id().to_string()])
+            .spawn()
+            .ok();
+        // One that is blocked or lacks something it needs starts too, but ends at once.
+        thread::sleep(GUARD_SETTLES);
+        self.guard_runs()
     }
 
     /// Nothing is left to give back, so nobody has to watch.
@@ -154,26 +165,20 @@ impl RealRouting {
 }
 
 impl Routing for RealRouting {
-    fn take(&mut self, fallback: &str) -> Result<(), TakeError> {
+    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
         if !self.guard_exe.is_file() || arm_runonce(&self.guard_exe).is_err() {
             return Err(TakeError::NoGuard);
         }
-        if !self.start_guard() {
-            let _ = disarm_runonce();
+        if !self.keep_guard() {
+            self.dismiss_guard();
             return Err(TakeError::NoGuard);
         }
-        let cable = WindowsEndpoints.find_cable().unwrap_or_default();
-        if self.router.take(&cable, fallback).is_err() {
+        if self.router.take(cable, fallback).is_err() {
             let _ = self.restore();
             return Err(TakeError::Refused);
         }
         // The keys start from the top; how loud it is depends on the app's own volume.
-        let _ = WindowsEndpoints.set_volume(&cable, 1.0, false);
-        // A guard that ended at once would leave only the one at sign-in.
-        if !self.guard_runs() && !self.start_guard() {
-            let _ = self.restore();
-            return Err(TakeError::NoGuard);
-        }
+        let _ = WindowsEndpoints.set_volume(cable, 1.0, false);
         Ok(())
     }
 
@@ -182,6 +187,10 @@ impl Routing for RealRouting {
         self.router.restore().map_err(|e| e.to_string())?;
         self.dismiss_guard();
         Ok(())
+    }
+
+    fn is_guarded(&mut self) -> bool {
+        self.keep_guard()
     }
 
     fn is_ours(&self) -> bool {
@@ -270,6 +279,16 @@ mod tests {
         let own = std::env::current_exe().unwrap();
         let own = own.file_name().unwrap().to_string_lossy().into_owned();
         assert!(running_programs().contains(&own));
+    }
+
+    #[test]
+    fn a_guard_that_ends_at_once_does_not_count() {
+        let mut routing = RealRouting::new();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        routing.guard_exe = system.join("whoami.exe");
+        assert!(!routing.keep_guard());
+        routing.guard_exe = system.join("no-such-program.exe");
+        assert!(!routing.keep_guard());
     }
 
     #[test]

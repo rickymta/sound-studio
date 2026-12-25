@@ -75,6 +75,8 @@ export type Notice =
   | 'cableMissing'
   | 'defaultTaken'
   | 'fxsoundRunning'
+  | 'musicLost'
+  | 'guardLost'
   | 'deckstudioMic'
   | 'noMusic'
   | 'bluetooth'

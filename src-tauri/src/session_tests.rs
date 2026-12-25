@@ -15,6 +15,7 @@ struct World {
     refuse_take: bool,
     no_guard: bool,
     fail_restore: bool,
+    guard_dead: bool,
     taken: bool,
     stolen: bool,
     rivals: Rivals,
@@ -55,6 +56,9 @@ impl Audio for FakeAudio {
 }
 
 impl Sound for FakeSound {
+    fn play(&mut self) {
+        say(&self.0, "play");
+    }
     fn close_output(&mut self) {
         let mut world = self.0.lock().unwrap();
         let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
@@ -111,7 +115,8 @@ impl Sound for FakeSound {
 }
 
 impl Routing for FakeRouting {
-    fn take(&mut self, fallback: &str) -> Result<(), TakeError> {
+    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
+        assert_eq!(cable, "cable-in");
         let mut world = self.0.lock().unwrap();
         if world.no_guard {
             return Err(TakeError::NoGuard);
@@ -131,6 +136,9 @@ impl Routing for FakeRouting {
         world.taken = false;
         world.log.push("restore".into());
         Ok(())
+    }
+    fn is_guarded(&mut self) -> bool {
+        !self.0.lock().unwrap().guard_dead
     }
     fn is_ours(&self) -> bool {
         let world = self.0.lock().unwrap();
@@ -256,7 +264,7 @@ fn opening_the_app_gives_back_a_speaker_left_over_from_a_crash() {
 fn start_order() {
     let mut rig = rig();
     rig.session.start().unwrap();
-    assert_eq!(rig.log(), ["start speakers", "take speakers"]);
+    assert_eq!(rig.log(), ["start speakers", "take speakers", "play"]);
     rig.session.stop();
     assert_eq!(rig.log(), ["stop", "restore"]);
 }
@@ -275,8 +283,77 @@ fn without_a_guard_the_speaker_is_never_taken() {
     let mut rig = rig();
     rig.world.lock().unwrap().no_guard = true;
     assert!(rig.session.start().is_err());
-    assert_eq!(rig.log(), ["start speakers", "stop"]);
+    assert_eq!(rig.log(), ["start speakers", "stop", "restore"]);
     assert!(!rig.session.state().running);
+    // Even when the speaker cannot be given back at once, that is not forgotten.
+    rig.world.lock().unwrap().fail_restore = true;
+    assert!(rig.session.start().is_err());
+    assert!(rig.has(Notice::PolicyFailed));
+}
+
+#[test]
+fn a_guard_that_cannot_be_kept_alive_ends_the_sound() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.log();
+    rig.world.lock().unwrap().guard_dead = true;
+    rig.session.tick(Instant::now());
+    assert!(!rig.session.state().running && rig.has(Notice::GuardLost));
+    assert_eq!(rig.log(), ["stop", "restore"]);
+}
+
+#[test]
+fn losing_the_cable_is_explained() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.event(EngineEvent::MusicLost);
+    assert!(!rig.session.state().running && rig.has(Notice::MusicLost));
+    rig.session.start().unwrap();
+    assert!(!rig.has(Notice::MusicLost));
+}
+
+#[test]
+fn a_suggested_output_starts_quietly() {
+    let list = Arc::new(Mutex::new(vec![device(
+        "fx",
+        Direction::Render,
+        DeviceKind::FxSound,
+    )]));
+    struct Changing(Arc<Mutex<Vec<DeviceInfo>>>, FakeAudio);
+    impl Audio for Changing {
+        fn devices(&self) -> Result<Vec<DeviceInfo>, AudioError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn start(
+            &self,
+            config: &EngineConfig,
+            params: Arc<ParamStore>,
+        ) -> Result<Box<dyn Sound>, AudioError> {
+            self.1.start(config, params)
+        }
+        fn rivals(&self) -> Rivals {
+            self.1.rivals()
+        }
+    }
+    let world = Shared::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::new(
+        Box::new(Changing(list.clone(), FakeAudio(world.clone(), vec![]))),
+        Box::new(FakeRouting(world)),
+        Store::new(dir.path().to_owned()),
+        dir.path().to_owned(),
+    );
+    assert_eq!(session.state().output_id, None);
+    let params = session.params();
+    params.set(ParamId::MasterGain, 0.0);
+    params.set(ParamId::AntiHowlOn, 0.0);
+    let mut speakers = device("speakers", Direction::Render, DeviceKind::Normal);
+    speakers.is_default = true;
+    list.lock().unwrap().push(speakers);
+    session.refresh_devices();
+    assert_eq!(session.state().output_id.as_deref(), Some("speakers"));
+    assert_eq!(params.get(ParamId::MasterGain), -20.0);
+    assert!(params.is_on(ParamId::AntiHowlOn));
 }
 
 #[test]

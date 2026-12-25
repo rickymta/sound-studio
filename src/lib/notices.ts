@@ -12,6 +12,15 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
     tone: 'danger',
     text: 'Loa đang dùng đã bị rút nên tiếng đã tắt. Cắm lại hoặc chọn loa khác, rồi bấm Bật tiếng.',
   },
+  musicLost: {
+    tone: 'danger',
+    text: 'Đường nhạc CABLE Output vừa ngắt nên tiếng đã tắt. Hãy kiểm tra nó trong cài đặt âm thanh, rồi bấm Bật tiếng.',
+    action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
+  },
+  guardLost: {
+    tone: 'danger',
+    text: 'Tiếng đã tắt vì phần giúp trả lại loa khi có sự cố không chạy được. Hãy bấm Bật tiếng; nếu vẫn bị, cài lại KaraokeStudio.',
+  },
   micLost: {
     tone: 'danger',
     text: 'Micro đã bị rút. Nhạc vẫn chạy; cắm lại micro rồi bật giọng.',
@@ -58,7 +67,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   sharedFallback: {
     tone: 'info',
-    text: 'Micro hoặc loa đang được app khác dùng nên giọng trễ hơn bình thường. Hãy đóng app đó rồi bật lại tiếng.',
+    text: 'Micro hoặc loa đang dùng chung với app khác nên giọng trễ hơn bình thường. Hãy đóng các app đó, tắt “Luôn dùng chung loa”, rồi bật lại tiếng.',
   },
   bluetooth: {
     tone: 'info',

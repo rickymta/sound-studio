@@ -42,8 +42,12 @@ impl Shared {
 
     /// Sends the state if it changed. A moved control alone does not count: the interface
     /// already knows, and an echo would fight with the finger on the fader.
-    fn tell(&self, handle: &AppHandle, state: AppState) {
+    /// Takes over the session's lock and lets go of it only once its turn to tell is certain, or
+    /// an older state could arrive after a newer one.
+    fn tell(&self, handle: &AppHandle, session: MutexGuard<'_, Session>) {
+        let state = session.state();
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(session);
         let same = told.as_ref().is_some_and(|old| {
             let old = AppState {
                 params: state.params.clone(),
@@ -68,9 +72,7 @@ async fn with_session<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let mut session = app.session();
         let result = work(&mut session);
-        let state = session.state();
-        drop(session);
-        app.tell(&handle, state);
+        app.tell(&handle, session);
         result
     })
     .await
@@ -208,12 +210,10 @@ fn keep_ticking(app: App, handle: AppHandle) {
             thread::sleep(TICK);
             let mut session = app.session();
             let meters = session.tick(Instant::now());
-            let state = session.state();
-            drop(session);
             if let Some(meters) = meters {
                 let _ = handle.emit("meters", Levels::from(meters));
             }
-            app.tell(&handle, state);
+            app.tell(&handle, session);
         }
     });
 }

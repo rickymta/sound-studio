@@ -1,9 +1,13 @@
 //! Settings and presets on disk.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use karaoke_dsp::params::{ParamId, ParamStore, by_key, specs};
 use serde::de::DeserializeOwned;
@@ -162,11 +166,16 @@ pub fn all_values(params: &ParamStore) -> Values {
 
 pub struct Store {
     dir: PathBuf,
+    /// Files that are there but could not be read. They must not be written over.
+    unread: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            unread: Mutex::default(),
+        }
     }
 
     fn settings_path(&self) -> PathBuf {
@@ -178,16 +187,17 @@ impl Store {
     }
 
     pub fn load_settings(&self) -> Settings {
-        load(&self.settings_path(), |s: &Settings| s.version).unwrap_or_default()
+        self.load(&self.settings_path(), |s: &Settings| s.version)
+            .unwrap_or_default()
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
-        save(&self.settings_path(), settings)
+        self.save(&self.settings_path(), settings)
     }
 
     /// Only the user's own presets.
     pub fn load_presets(&self) -> Vec<Preset> {
-        let file: Option<PresetFile> = load(&self.presets_path(), |f: &PresetFile| f.version);
+        let file: Option<PresetFile> = self.load(&self.presets_path(), |f: &PresetFile| f.version);
         let mut presets = file.map(|f| f.presets).unwrap_or_default();
         for preset in &mut presets {
             preset.builtin = false;
@@ -200,34 +210,70 @@ impl Store {
             version: VERSION,
             presets: presets.to_vec(),
         };
-        save(&self.presets_path(), &file)
+        self.save(&self.presets_path(), &file)
     }
-}
 
-/// `None` when there is no usable file. One that is damaged, or written by a newer version, is
-/// kept beside the new one so that nothing the user made is lost.
-fn load<T: DeserializeOwned>(path: &Path, version: impl Fn(&T) -> u32) -> Option<T> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(_) => return None,
-    };
-    match serde_json::from_slice::<T>(&bytes) {
-        Ok(value) if version(&value) <= VERSION => Some(value),
-        _ => {
-            let _ = fs::rename(path, path.with_extension("json.bad"));
-            None
+    /// `None` when there is no usable file. One that is damaged, or written by a newer version,
+    /// is kept beside the new one so that nothing the user made is lost.
+    fn load<T: DeserializeOwned>(&self, path: &Path, version: impl Fn(&T) -> u32) -> Option<T> {
+        let bytes = match read_patiently(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    self.unread().insert(path.to_owned());
+                }
+                return None;
+            }
+        };
+        match serde_json::from_slice::<T>(&bytes) {
+            Ok(value) if version(&value) <= VERSION => Some(value),
+            _ => {
+                if set_aside(path).is_err() {
+                    self.unread().insert(path.to_owned());
+                }
+                None
+            }
         }
     }
+
+    /// Writes beside the old file first, so a crash leaves either the old or the new one.
+    fn save<T: Serialize>(&self, path: &Path, value: &T) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        if self.unread().contains(path) {
+            set_aside(path)?;
+            self.unread().remove(path);
+        }
+        let part = path.with_extension("json.part");
+        let mut file = File::create(&part)?;
+        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(part, path)
+    }
+
+    fn unread(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-/// Writes beside the old file first, so a crash leaves either the old or the new one.
-fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+fn set_aside(path: &Path) -> io::Result<()> {
+    fs::rename(path, path.with_extension("json.bad"))
+}
+
+/// A virus scanner or a backup may hold a file for a moment.
+fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && tries < 5 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
     }
-    let part = path.with_extension("json.part");
-    fs::write(&part, serde_json::to_vec_pretty(value)?)?;
-    fs::rename(part, path)
 }
 
 #[cfg(test)]
@@ -269,6 +315,30 @@ mod tests {
         fs::write(dir.path().join("presets.json"), "oops").unwrap();
         assert!(store.load_presets().is_empty());
         assert!(dir.path().join("presets.json.bad").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mine = builtin_presets();
+        Store::new(dir.path().to_owned())
+            .save_presets(&mine)
+            .unwrap();
+        let path = dir.path().join("presets.json");
+        let held = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let store = Store::new(dir.path().to_owned());
+        assert!(store.load_presets().is_empty());
+        assert!(store.save_presets(&[]).is_err());
+        drop(held);
+        store.save_presets(&[]).unwrap();
+        let kept = fs::read_to_string(dir.path().join("presets.json.bad")).unwrap();
+        assert!(kept.contains("Phòng thu"));
     }
 
     #[test]

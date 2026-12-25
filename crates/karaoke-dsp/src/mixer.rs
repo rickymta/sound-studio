@@ -52,19 +52,31 @@ pub struct Mixer {
 /// Together with the limiter's delay this keeps a mute below 20 ms.
 const EXTERNAL_RAMP_MS: f32 = 15.0;
 
+fn master(params: &ParamStore) -> Smoothed {
+    Smoothed::new(db_to_gain(params.get(ParamId::MasterGain)), 20.0)
+}
+
 impl Mixer {
     pub fn new(params: Arc<ParamStore>) -> Self {
-        let gain = |id| Smoothed::new(db_to_gain(params.get(id)), 20.0);
         Self {
             voice: VoiceChain::new(params.clone()),
             music: MusicChain::new(params.clone()),
             ducker: Ducker::new(),
-            master: gain(ParamId::MasterGain),
+            master: master(&params),
             external: None,
             limiter: Limiter::new(),
             flags: Arc::default(),
             params,
         }
+    }
+
+    /// Takes both volumes as they are now, without gliding there. For another speaker, which
+    /// must not play even a moment at the level meant for the last one.
+    pub fn snap_volumes(&mut self) {
+        self.master = master(&self.params);
+        self.external = None;
+        // It still holds a moment of sound at the old level.
+        self.limiter = Limiter::new();
     }
 
     pub fn flags(&self) -> Arc<MixFlags> {

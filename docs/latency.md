@@ -17,6 +17,7 @@
 - Chưa rõ vì sao dùng chung chậm hơn dự tính 35 ms. App chỉ xếp hàng một nhịp, nên phần thêm nằm sau app: có thể là hiệu ứng của Windows hoặc driver Razer. Chưa kiểm chứng. Cách thử: mở luồng ở chế độ Raw để bỏ qua các hiệu ứng đó rồi đo lại.
 - `latency_ms` ước tính thấp hơn thực tế trong mọi lượt, nhiều nhất là ở chế độ dùng chung.
 - VB-CABLE không áp âm lượng Windows vào tiếng đi qua: ở 100 % và 50 % mức nhận được như nhau (0,1000). Vì vậy engine tự áp mức đó, cho cả giọng lẫn nhạc.
+- Khi app giữ riêng Razer hoặc loa màn hình, Windows không áp âm lượng của chính thiết bị đó (chỉ áp tắt tiếng). Engine đọc và tự áp mức này, để chuyển từ dùng chung sang giữ riêng không bị to lên đột ngột.
 
 ## Chưa làm
 

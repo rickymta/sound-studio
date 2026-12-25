@@ -31,8 +31,9 @@ pub trait Audio: Send {
     fn rivals(&self) -> Rivals;
 }
 
-/// Running sound.
+/// Opened sound, silent until `play`.
 pub trait Sound: Send {
+    fn play(&mut self);
     fn close_output(&mut self);
     fn open_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError>;
     fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError>;
@@ -60,9 +61,12 @@ pub enum TakeError {
 }
 
 pub trait Routing: Send {
-    fn take(&mut self, fallback: &str) -> Result<(), TakeError>;
+    /// Makes the cable the default speaker; `fallback` is for when the old one is gone later.
+    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError>;
     /// Gives the default speaker back. Harmless when it was not taken.
     fn restore(&mut self) -> Result<(), String>;
+    /// False when nobody would give the speaker back after a crash and that cannot be mended.
+    fn is_guarded(&mut self) -> bool;
     fn is_ours(&self) -> bool;
     fn reclaim(&mut self) -> Result<(), String>;
     fn set_fallback(&mut self, id: &str);
@@ -80,6 +84,8 @@ pub enum Notice {
     SharedFallback,
     MicLost,
     OutputLost,
+    MusicLost,
+    GuardLost,
     HowlDucked,
     PolicyFailed,
     DiskFull,
@@ -126,6 +132,8 @@ struct Trouble {
     no_music: bool,
     mic_lost: bool,
     output_lost: bool,
+    music_lost: bool,
+    guard_lost: bool,
     policy_failed: bool,
     disk_full: bool,
     record_error: bool,
@@ -220,6 +228,8 @@ impl Session {
         }
         if self.settings.output_id.is_none() {
             self.settings.output_id = suggest_output(&self.devices).map(|d| d.id.clone());
+            // Whatever the volume was set to until now was not meant for this device.
+            self.load_output_settings();
         }
     }
 
@@ -267,6 +277,8 @@ impl Session {
             });
         [
             (Notice::OutputLost, t.output_lost),
+            (Notice::MusicLost, t.music_lost),
+            (Notice::GuardLost, t.guard_lost),
             (Notice::MicLost, t.mic_lost),
             (Notice::HowlDucked, running && t.howl_until.is_some()),
             (Notice::DefaultTaken, running && t.default_taken),
@@ -298,9 +310,9 @@ impl Session {
             return Ok(());
         }
         self.refresh_devices();
-        if find_cable(&self.devices).is_none() {
+        let Some(cable) = find_cable(&self.devices) else {
             return Err("Máy chưa có VB-CABLE. Hãy cài trước khi bật tiếng.".into());
-        }
+        };
         let (Some(mic_id), Some(output_id)) = (
             self.settings.mic_id.clone(),
             self.settings.output_id.clone(),
@@ -312,24 +324,26 @@ impl Session {
             output_id: output_id.clone(),
             always_shared: self.settings.always_shared,
         };
-        let sound = self
+        let mut sound = self
             .audio
             .start(&config, self.params.clone())
             .map_err(|e| describe(&e))?;
 
         // Only now, so that a device that does not open leaves Windows as it was.
         self.trouble = Trouble::default();
-        match self.routing.take(&output_id) {
+        match self.routing.take(&cable.input_id, &output_id) {
             Ok(()) => self.restore_pending = false,
             Err(TakeError::Refused) => self.trouble.policy_failed = true,
             Err(TakeError::NoGuard) => {
                 sound.stop();
+                self.give_back();
                 return Err(
                     "Thiếu một phần của ứng dụng (karaoke-guard) nên không bật được. Hãy cài lại KaraokeStudio."
                         .into(),
                 );
             }
         }
+        sound.play();
         self.sound = Some(sound);
         self.voice_on = true;
         self.music_heard = None;
@@ -650,6 +664,11 @@ impl Session {
         {
             self.slow_checked = Some(now);
             if self.sound.is_some() {
+                if !self.trouble.policy_failed && !self.routing.is_guarded() {
+                    self.stop();
+                    self.trouble.guard_lost = true;
+                    return None;
+                }
                 self.trouble.rivals = self.audio.rivals();
                 self.trouble.default_taken = !self.trouble.policy_failed && !self.routing.is_ours();
             } else if self.restore_pending {
@@ -674,6 +693,7 @@ impl Session {
             }
             EngineEvent::MusicLost => {
                 self.stop();
+                self.trouble.music_lost = true;
                 self.refresh_devices();
             }
             EngineEvent::HowlDucked => self.trouble.howl_until = Some(now + HOWL_SHOWN),

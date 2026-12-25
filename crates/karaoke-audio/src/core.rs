@@ -61,6 +61,8 @@ pub(crate) struct Shared {
     /// volume keys change. VB-CABLE itself ignores it (measured, see docs/latency.md), so it is
     /// applied here, to voice and music alike.
     pub windows_volume: AtomicF32,
+    /// The output's own Windows volume where Windows itself does not apply it, else 1.
+    pub output_volume: AtomicF32,
     /// 1 to play, 0 to fade out before the output closes.
     pub playing: AtomicF32,
     pub underruns: AtomicU64,
@@ -71,6 +73,7 @@ impl Shared {
     pub fn new() -> Self {
         Self {
             windows_volume: AtomicF32::new(1.0),
+            output_volume: AtomicF32::new(1.0),
             playing: AtomicF32::new(0.0),
             underruns: AtomicU64::new(0),
             meters: std::array::from_fn(|_| AtomicF32::new(0.0)),
@@ -219,6 +222,8 @@ pub(crate) struct Core {
     /// The recorded mix does not depend on the speaker volume, so it has a limiter of its own.
     take_limiter: Limiter,
     delays: [Delay; 2],
+    /// Set while an output opens and closes: nothing is played, recorded or taken in.
+    held: bool,
     fade: f32,
     fade_in_step: f32,
     blocks: Box<Blocks>,
@@ -245,6 +250,7 @@ impl Core {
             tap: None,
             take_limiter: Limiter::new(),
             delays: [Delay::new(), Delay::new()],
+            held: true,
             fade: 0.0,
             fade_in_step: 1.0,
             blocks: Box::new(Blocks {
@@ -259,6 +265,11 @@ impl Core {
 
     pub fn flags(&self) -> Arc<MixFlags> {
         self.mixer.flags()
+    }
+
+    /// Silence until the next `Command::Resume`. Call it while no output is open.
+    pub fn hold(&mut self) {
+        self.held = true;
     }
 
     fn obey(&mut self) {
@@ -284,6 +295,8 @@ impl Core {
                     if let Some(tap) = &mut self.tap {
                         tap.push_silence(gap_frames);
                     }
+                    self.mixer.snap_volumes();
+                    self.held = false;
                     self.fade = 0.0;
                     self.fade_in_step = 1.0 / fade_in_frames.max(1) as f32;
                     None
@@ -297,6 +310,10 @@ impl Core {
 
     pub fn fill(&mut self, stereo: &mut [f32]) {
         self.obey();
+        if self.held {
+            stereo.fill(0.0);
+            return;
+        }
         let frames = stereo.len() / 2;
         let Blocks {
             mic,
@@ -318,7 +335,7 @@ impl Core {
         mic_peak.raise(mic);
         music_in_peak.raise(music);
 
-        let volume = self.shared.windows_volume.get();
+        let volume = self.shared.windows_volume.get() * self.shared.output_volume.get();
         let buses = MixBuses {
             mic,
             music,
@@ -367,13 +384,16 @@ impl RenderSource for CoreSource {
 }
 
 const MAX_MIC_CHANNELS: usize = 8;
+/// −30 dBFS: above the noise of an input with nothing plugged in.
+const REAL_SOUND: f32 = 0.03;
 
 /// Turns the microphone into one channel. Many interfaces put a single microphone on just one
-/// side, so the louder side is found during the first second and then kept.
+/// side, so the louder side is found during the first second of real sound and then kept.
 pub(crate) struct MicSink {
     producer: Producer<f32>,
     energy: [f64; MAX_MIC_CHANNELS],
-    seen: usize,
+    /// Frames of real sound so far.
+    heard: usize,
     chosen: usize,
 }
 
@@ -382,7 +402,7 @@ impl MicSink {
         Self {
             producer,
             energy: [0.0; MAX_MIC_CHANNELS],
-            seen: 0,
+            heard: 0,
             chosen: 0,
         }
     }
@@ -391,13 +411,20 @@ impl MicSink {
 impl CaptureSink for MicSink {
     fn on_frames(&mut self, interleaved: &[f32], fmt: &StreamFormat) {
         let channels = usize::from(fmt.channels).max(1);
-        if channels > 1 && self.seen < fmt.rate as usize {
+        if channels > 1 && self.heard < fmt.rate as usize {
+            let loud = interleaved.iter().any(|x| x.abs() > REAL_SOUND);
+            if loud {
+                if self.heard == 0 {
+                    // What came before was only the noise of the inputs.
+                    self.energy = [0.0; MAX_MIC_CHANNELS];
+                }
+                self.heard += interleaved.len() / channels;
+            }
             for frame in interleaved.chunks_exact(channels) {
                 for (energy, x) in self.energy.iter_mut().zip(frame) {
                     *energy += f64::from(x * x);
                 }
             }
-            self.seen += interleaved.len() / channels;
             for c in 0..channels.min(MAX_MIC_CHANNELS) {
                 // Clearly louder, so that equal sides do not make it jump back and forth.
                 if self.energy[c] > self.energy[self.chosen] * 4.0 {
@@ -475,6 +502,7 @@ mod tests {
         commands: Producer<Command>,
         trash: Consumer<Trash>,
         shared: Arc<Shared>,
+        params: Arc<ParamStore>,
     }
 
     /// Every effect off, 0 dB everywhere.
@@ -494,8 +522,10 @@ mod tests {
         shared.playing.set(1.0);
         let (mic, mic_input) = input(1);
         let (music, music_input) = input(2);
-        let (core, commands, trash) = Core::new(params, shared.clone(), mic_input, music_input);
+        let (core, commands, trash) =
+            Core::new(params.clone(), shared.clone(), mic_input, music_input);
         Rig {
+            params,
             core,
             mic,
             music,
@@ -619,6 +649,7 @@ mod tests {
                 .collect()
         };
         let (mix, music) = (read("tron.wav"), read("nhac.wav"));
+        assert_eq!(mix.len(), read("giong.wav").len());
         assert!((mix[3000] - 0.5).abs() < 0.01, "{}", mix[3000]);
         assert!((music[3000] - 0.5).abs() < 0.01);
         assert_eq!(mix[50 * BLOCK + 2000], 0.0);
@@ -644,17 +675,53 @@ mod tests {
         let folder = recorder.folder().to_owned();
         recorder.stop();
         let loudest = |name: &str| {
-            hound::WavReader::open(folder.join(name))
+            let (at, level) = hound::WavReader::open(folder.join(name))
                 .unwrap()
                 .samples::<i32>()
                 .step_by(2)
                 .map(|s| s.unwrap().abs())
                 .enumerate()
                 .max_by_key(|&(_, x)| x)
-                .unwrap()
-                .0
+                .unwrap();
+            assert!(level > 800_000, "{name} is silent");
+            at
         };
         assert_eq!(loudest("tron.wav"), loudest("nhac.wav"));
+    }
+
+    #[test]
+    fn a_new_output_never_plays_at_the_level_of_the_last() {
+        let mut rig = rig();
+        rig.resume(0);
+        rig.run(60, 0.0, 0.5);
+        // The old output died without a fade.
+        rig.core.hold();
+        assert!(rig.run(5, 0.0, 0.5).iter().all(|&x| x == 0.0));
+        rig.params.set(ParamId::MasterGain, -40.0);
+        rig.shared.output_volume.set(0.5);
+        rig.resume(0);
+        let out = rig.run(100, 0.0, 0.5);
+        let peak = out.iter().fold(0.0_f32, |p, x| p.max(x.abs()));
+        assert!((peak - 0.0025).abs() < 0.0002, "{peak}");
+    }
+
+    #[test]
+    fn an_open_but_held_output_is_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig();
+        rig.resume(0);
+        let (recorder, tap) = Recorder::start(dir.path()).unwrap();
+        assert!(rig.commands.push(Command::Record(Box::new(tap))).is_ok());
+        rig.run(10, 0.0, 0.5);
+        rig.core.hold();
+        rig.run(7, 0.0, 0.5);
+        rig.resume(480);
+        rig.run(10, 0.0, 0.5);
+        assert!(rig.commands.push(Command::EndRecord).is_ok());
+        rig.run(1, 0.0, 0.5);
+        assert!(rig.trash.pop().is_ok());
+        let seconds = recorder.stop().seconds;
+        assert_eq!((seconds * 48_000.0).round() as usize, 20 * BLOCK + 480);
     }
 
     fn format(channels: u16) -> StreamFormat {
@@ -672,6 +739,19 @@ mod tests {
         sink.on_frames(&[0.0, 0.5].repeat(480), &format(2));
         sink.on_frames(&[0.0, 0.5].repeat(480), &format(2));
         assert_eq!(heard.pop_iter().last(), Some(0.5));
+    }
+
+    #[test]
+    fn a_noisy_empty_input_does_not_win_over_a_later_singer() {
+        let (producer, mut heard) = RingBuffer::new(480_000);
+        let mut sink = MicSink::new(producer);
+        for _ in 0..500 {
+            sink.on_frames(&[0.01, 0.0].repeat(480), &format(2));
+        }
+        for _ in 0..3 {
+            sink.on_frames(&[0.01, 0.4].repeat(480), &format(2));
+        }
+        assert_eq!(heard.pop_iter().last(), Some(0.4));
     }
 
     #[test]

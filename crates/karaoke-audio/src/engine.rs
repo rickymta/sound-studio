@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use crate::devices::{
 };
 use crate::recorder::{RecordError, RecordResult, Recorder};
 use crate::stream::{ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_render};
-use crate::volume::{VolumeFollow, follow_volume};
+use crate::volume::{ALL, VolumeFollow, follow_volume, missing_when_exclusive};
 
 /// Music may wait longer than the voice: nobody notices, and it hides hiccups of other apps.
 const MUSIC_BUFFER_MS: u32 = 20;
@@ -126,11 +126,50 @@ fn estimate_ms(mic: &Opened, output: &Opened) -> f32 {
     mic.latency_ms + queued + output.latency_ms + shared + LIMITER_MS
 }
 
-fn reporter(events: &Sender<EngineEvent>, event: EngineEvent) -> ErrorCallback {
-    let events = events.clone();
-    Box::new(move |_| {
-        let _ = events.send(event);
-    })
+/// Tells one opened stream from another, even on the same device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StreamId(u64);
+
+struct Lost {
+    stream: StreamId,
+    event: EngineEvent,
+}
+
+/// Numbers the streams and passes on which of them failed.
+struct Reports {
+    sender: Sender<Lost>,
+    next: u64,
+}
+
+impl Reports {
+    fn stream(&mut self, event: EngineEvent) -> (StreamId, ErrorCallback) {
+        let stream = StreamId(self.next);
+        self.next += 1;
+        let sender = self.sender.clone();
+        let report: ErrorCallback = Box::new(move |_| {
+            let _ = sender.send(Lost { stream, event });
+        });
+        (stream, report)
+    }
+}
+
+/// The failures of streams still in use. One that was replaced meanwhile no longer matters.
+fn in_use(lost: impl Iterator<Item = Lost>, streams: &[Option<StreamId>]) -> Vec<EngineEvent> {
+    lost.filter(|l| streams.contains(&Some(l.stream)))
+        .map(|l| l.event)
+        .collect()
+}
+
+struct Output {
+    stream: StreamHandle,
+    id: StreamId,
+    /// Only where Windows does not apply the device's volume.
+    _volume: Option<VolumeFollow>,
+}
+
+struct Mic {
+    stream: StreamHandle,
+    id: StreamId,
 }
 
 /// Sound from microphone and cable to the output, until it is stopped or dropped.
@@ -140,20 +179,21 @@ pub struct Engine {
     flags: Arc<MixFlags>,
     commands: Producer<Command>,
     trash: Consumer<Trash>,
-    events: Sender<EngineEvent>,
-    news: Receiver<EngineEvent>,
-    mic: Option<StreamHandle>,
-    output: Option<StreamHandle>,
+    reports: Reports,
+    lost: Receiver<Lost>,
+    mic: Option<Mic>,
+    output: Option<Output>,
     music: StreamHandle,
+    music_id: StreamId,
     /// When the last output stopped playing, while there is none.
     silent_since: Instant,
-    started: bool,
     recorder: Option<Recorder>,
     recording_failed: bool,
     _volume: VolumeFollow,
 }
 
 impl Engine {
+    /// Opens everything but stays silent until `play`.
     pub fn start(config: &EngineConfig, params: Arc<ParamStore>) -> Result<Self, AudioError> {
         let devices = list_devices()?;
         let mic = device(&devices, &config.mic_id)?;
@@ -162,17 +202,19 @@ impl Engine {
         check_output(output)?;
         let cable = find_cable(&devices).ok_or(AudioError::DeviceGone)?;
 
-        let (events, news) = mpsc::channel();
+        let (sender, lost) = mpsc::channel();
+        let mut reports = Reports { sender, next: 0 };
         let shared = Arc::new(Shared::new());
-        let volume = follow_volume(&cable.input_id, shared.clone())?;
+        let volume = follow_volume(&cable.input_id, ALL, shared.clone(), |s| &s.windows_volume)?;
 
-        let (mic_stream, mic_input) = open_mic(&mic.id, &events)?;
+        let (mic_stream, mic_input) = open_mic(&mic.id, &mut reports)?;
         let (producer, mut music_input) = input(2);
+        let (music_id, music_lost) = reports.stream(EngineEvent::MusicLost);
         let music = open_capture(
             &cable.output_id,
             OpenMode::SharedLowLatency,
             Box::new(MusicSink::new(producer, params.clone())),
-            reporter(&events, EngineEvent::MusicLost),
+            music_lost,
         )?;
         music_input.rate = music.opened().format.rate;
 
@@ -184,19 +226,25 @@ impl Engine {
             flags,
             commands,
             trash,
-            events,
-            news,
+            reports,
+            lost,
             mic: Some(mic_stream),
             output: None,
             music,
+            music_id,
             silent_since: Instant::now(),
-            started: false,
             recorder: None,
             recording_failed: false,
             _volume: volume,
         };
-        engine.open_output(&config.output_id, config.always_shared)?;
+        engine.connect_output(&config.output_id, config.always_shared)?;
         Ok(engine)
+    }
+
+    /// Lets the sound in slowly. Call it once Windows plays into the cable, so that music
+    /// which was already on does not start at full volume.
+    pub fn play(&mut self) {
+        self.resume(START_FADE_FRAMES);
     }
 
     /// Fades out and lets go of the output. Everything else keeps running.
@@ -204,41 +252,70 @@ impl Engine {
         self.shared.playing.set(0.0);
         if let Some(output) = self.output.take() {
             thread::sleep(FADE_OUT);
-            output.stop();
+            output.stream.stop();
             self.silent_since = Instant::now();
         }
     }
 
     pub fn open_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError> {
+        self.connect_output(id, always_shared)?;
+        self.resume(SWITCH_FADE_FRAMES);
+        Ok(())
+    }
+
+    /// Opens an output that stays silent until `resume`.
+    fn connect_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError> {
         self.close_output();
+        // No output is open now, so this never waits for one, nor one for this.
+        self.core
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hold();
         let devices = list_devices()?;
         let device = device(&devices, id)?;
         check_output(device)?;
         let mode = choose_output_mode(device.shared_min_ms, always_shared);
         let source: Box<dyn RenderSource> = Box::new(CoreSource(self.core.clone()));
-        let lost = reporter(&self.events, EngineEvent::OutputLost);
-        let output = open_render(id, mode, source, lost)?;
-        let opened = *output.opened();
-        self.output = Some(output);
+        let (stream_id, lost) = self.reports.stream(EngineEvent::OutputLost);
+        let stream = open_render(id, mode, source, lost)?;
+        let missing = match stream.opened().mode {
+            OpenMode::Exclusive => missing_when_exclusive(id)?,
+            OpenMode::SharedLowLatency => None,
+        };
+        let volume = match missing {
+            Some(missing) => Some(follow_volume(id, missing, self.shared.clone(), |s| {
+                &s.output_volume
+            })?),
+            None => {
+                self.shared.output_volume.set(1.0);
+                None
+            }
+        };
+        self.output = Some(Output {
+            stream,
+            id: stream_id,
+            _volume: volume,
+        });
+        Ok(())
+    }
 
+    fn resume(&mut self, fade_in_frames: usize) {
+        let Some(output) = &self.output else {
+            return;
+        };
+        let opened = *output.stream.opened();
         let gap = self.silent_since.elapsed().as_secs_f64() * f64::from(SAMPLE_RATE);
         self.send(Command::Resume {
             // Without a microphone the number does not matter, only that it is not zero.
             mic_target: self
                 .mic
                 .as_ref()
-                .map_or(1, |m| target_fill(m.opened(), &opened)),
+                .map_or(1, |m| target_fill(m.stream.opened(), &opened)),
             music_target: music_fill(self.music.opened(), &opened),
             gap_frames: gap as usize,
-            fade_in_frames: if self.started {
-                SWITCH_FADE_FRAMES
-            } else {
-                START_FADE_FRAMES
-            },
+            fade_in_frames,
         });
-        self.started = true;
         self.shared.playing.set(1.0);
-        Ok(())
     }
 
     /// Opens the microphone again, or another one. On an error there is no voice.
@@ -247,11 +324,11 @@ impl Engine {
         self.mic = None;
         let devices = list_devices()?;
         check_mic(device(&devices, id)?)?;
-        let (stream, mut input) = open_mic(id, &self.events)?;
+        let (mic, mut input) = open_mic(id, &mut self.reports)?;
         if let Some(output) = &self.output {
-            input.set_target(target_fill(stream.opened(), output.opened()));
+            input.set_target(target_fill(mic.stream.opened(), output.stream.opened()));
         }
-        self.mic = Some(stream);
+        self.mic = Some(mic);
         self.send(Command::Mic(Box::new(input)));
         Ok(())
     }
@@ -265,7 +342,14 @@ impl Engine {
     /// What happened since the last call. Call it often; it also frees memory.
     pub fn poll(&mut self) -> Vec<EngineEvent> {
         while self.trash.pop().is_ok() {}
-        let mut events: Vec<_> = self.news.try_iter().collect();
+        let mut events: Vec<_> = in_use(
+            self.lost.try_iter(),
+            &[
+                self.mic.as_ref().map(|m| m.id),
+                self.output.as_ref().map(|o| o.id),
+                Some(self.music_id),
+            ],
+        );
         if events.contains(&EngineEvent::MicLost) {
             self.mic = None;
         }
@@ -288,8 +372,8 @@ impl Engine {
     }
 
     pub fn status(&self) -> EngineStatus {
-        let output = self.output.as_ref().map(StreamHandle::opened);
-        let mic = self.mic.as_ref().map(StreamHandle::opened);
+        let output = self.output.as_ref().map(|o| o.stream.opened());
+        let mic = self.mic.as_ref().map(|m| m.stream.opened());
         EngineStatus {
             latency_ms: mic.zip(output).map(|(m, o)| estimate_ms(m, o)),
             slow: output.is_some_and(is_slow) || mic.is_some_and(is_slow),
@@ -321,16 +405,21 @@ impl Engine {
     }
 }
 
-fn open_mic(id: &str, events: &Sender<EngineEvent>) -> Result<(StreamHandle, Input), AudioError> {
+fn open_mic(id: &str, reports: &mut Reports) -> Result<(Mic, Input), AudioError> {
     let (producer, mut input) = input(1);
+    let (stream_id, lost) = reports.stream(EngineEvent::MicLost);
     let stream = open_capture(
         id,
         OpenMode::Exclusive,
         Box::new(MicSink::new(producer)),
-        reporter(events, EngineEvent::MicLost),
+        lost,
     )?;
     input.rate = stream.opened().format.rate;
-    Ok((stream, input))
+    let mic = Mic {
+        stream,
+        id: stream_id,
+    };
+    Ok((mic, input))
 }
 
 /// Two soft notes, to find out whether a device is the wanted one.
@@ -416,6 +505,21 @@ mod tests {
         ];
         assert_eq!(find_cable(&devices).unwrap().input_id, "CABLE Input");
         assert_eq!(find_cable(&devices[..2]), None);
+    }
+
+    #[test]
+    fn a_failure_of_a_replaced_stream_is_ignored() {
+        let (sender, lost) = mpsc::channel();
+        let mut reports = Reports { sender, next: 0 };
+        let (_, old_lost) = reports.stream(EngineEvent::OutputLost);
+        let (new, new_lost) = reports.stream(EngineEvent::OutputLost);
+        old_lost(AudioError::DeviceGone);
+        assert_eq!(in_use(lost.try_iter(), &[None, Some(new)]), []);
+        new_lost(AudioError::DeviceGone);
+        assert_eq!(
+            in_use(lost.try_iter(), &[None, Some(new)]),
+            [EngineEvent::OutputLost]
+        );
     }
 
     fn opened(mode: OpenMode, period_frames: u32, latency_ms: f32) -> Opened {
