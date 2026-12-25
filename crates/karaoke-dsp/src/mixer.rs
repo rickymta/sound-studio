@@ -1,1 +1,297 @@
-//! Filled in by the plan's later tasks.
+//! Joins voice and music into what the speaker plays.
+
+use crate::duck::Ducker;
+use crate::howl::HowlAction;
+use crate::limiter::Limiter;
+use crate::music::MusicChain;
+use crate::params::{ParamId, ParamStore, db_to_gain};
+use crate::sanitize;
+use crate::smooth::{Ramp, Smoothed};
+use crate::voice::VoiceChain;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The buffers of one block. All but `mic` are interleaved stereo, twice as long as `mic`.
+pub struct MixBuses<'a> {
+    /// The raw microphone, mono.
+    pub mic: &'a [f32],
+    /// In: the music. Out: the music after its own controls.
+    pub music: &'a mut [f32],
+    /// Out: the voice after its effects.
+    pub voice: &'a mut [f32],
+    /// Out: what the speaker plays, after both volumes and the limiter, 1 ms later than
+    /// `voice` and `music`.
+    pub mix: &'a mut [f32],
+}
+
+/// News from the audio thread for whoever watches it.
+#[derive(Default)]
+pub struct MixFlags {
+    howl_ducked: AtomicBool,
+}
+
+impl MixFlags {
+    /// True once after each time the voice was turned down to stop feedback.
+    pub fn take_howl_ducked(&self) -> bool {
+        self.howl_ducked.swap(false, Ordering::Relaxed)
+    }
+}
+
+pub struct Mixer {
+    params: Arc<ParamStore>,
+    flags: Arc<MixFlags>,
+    voice: VoiceChain,
+    music: MusicChain,
+    ducker: Ducker,
+    master: Smoothed,
+    /// Windows' volume for voice and music; `None` until the first block.
+    external: Option<[Ramp; 2]>,
+    limiter: Limiter,
+}
+
+/// Together with the limiter's delay this keeps a mute below 20 ms.
+const EXTERNAL_RAMP_MS: f32 = 15.0;
+
+impl Mixer {
+    pub fn new(params: Arc<ParamStore>) -> Self {
+        let gain = |id| Smoothed::new(db_to_gain(params.get(id)), 20.0);
+        Self {
+            voice: VoiceChain::new(params.clone()),
+            music: MusicChain::new(params.clone()),
+            ducker: Ducker::new(),
+            master: gain(ParamId::MasterGain),
+            external: None,
+            limiter: Limiter::new(),
+            flags: Arc::default(),
+            params,
+        }
+    }
+
+    pub fn flags(&self) -> Arc<MixFlags> {
+        self.flags.clone()
+    }
+
+    /// `voice_ext` and `music_ext` are linear gains from 0 to 1 for the Windows volume. They
+    /// are separate because the virtual cable may already have applied it to the music.
+    pub fn process(&mut self, b: MixBuses<'_>, voice_ext: f32, music_ext: f32) {
+        let gain = |id| db_to_gain(self.params.get(id));
+        self.master.set(gain(ParamId::MasterGain));
+        let ext = [voice_ext, music_ext].map(|g| sanitize(g).clamp(0.0, 1.0));
+        let ramps = self
+            .external
+            .get_or_insert_with(|| ext.map(|g| Ramp::new(g, EXTERNAL_RAMP_MS)));
+        ramps[0].set(ext[0]);
+        ramps[1].set(ext[1]);
+
+        debug_assert!([b.music.len(), b.voice.len(), b.mix.len()] == [b.mic.len() * 2; 3]);
+        if self.voice.process(b.mic, b.voice) == HowlAction::Ducked {
+            self.flags.howl_ducked.store(true, Ordering::Relaxed);
+        }
+        self.music.process(b.music);
+        self.ducker
+            .set_playback_gain(gain(ParamId::MasterGain) * ext[1]);
+        self.ducker.process(
+            b.mic,
+            b.music,
+            self.params.is_on(ParamId::DuckOn),
+            self.params.get(ParamId::DuckSensitivity),
+        );
+        for ((voice, music), mix) in b
+            .voice
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(b.music.as_chunks_mut::<2>().0)
+            .zip(b.mix.as_chunks_mut::<2>().0)
+        {
+            let master = self.master.next();
+            let [voice_ext, music_ext] = [ramps[0].next() * master, ramps[1].next() * master];
+            for side in 0..2 {
+                mix[side] = voice[side] * voice_ext + music[side] * music_ext;
+            }
+        }
+        self.limiter.process(b.mix);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::{Noise, peak, rms_db, sine, stereo};
+
+    fn plain() -> Arc<ParamStore> {
+        let p = ParamStore::new();
+        for id in [
+            ParamId::GateOn,
+            ParamId::CompOn,
+            ParamId::EchoMix,
+            ParamId::ReverbMix,
+            ParamId::AntiHowlOn,
+            ParamId::MasterGain,
+        ] {
+            p.set(id, 0.0);
+        }
+        Arc::new(p)
+    }
+
+    struct Out {
+        voice: Vec<f32>,
+        music: Vec<f32>,
+        mix: Vec<f32>,
+    }
+
+    fn run(m: &mut Mixer, mic: &[f32], music: &[f32], block: usize, ext: (f32, f32)) -> Out {
+        let mut out = Out {
+            voice: vec![9.0; music.len()],
+            music: music.to_vec(),
+            mix: vec![9.0; music.len()],
+        };
+        for (i, mic) in mic.chunks(block).enumerate() {
+            let at = 2 * i * block..2 * (i * block + mic.len());
+            let b = MixBuses {
+                mic,
+                music: &mut out.music[at.clone()],
+                voice: &mut out.voice[at.clone()],
+                mix: &mut out.mix[at],
+            };
+            m.process(b, ext.0, ext.1);
+        }
+        out
+    }
+
+    #[test]
+    fn mixer_sums() {
+        // With every effect off the voice still loses its rumble; nothing else may change.
+        let mut low_cut = crate::biquad::Biquad::high_pass(80.0, 0.707);
+        let mic = sine(1000.0, 0.2, 9600);
+        let music = Noise::new(2).block(19_200, -20.0);
+        let expected_voice: Vec<f32> = mic.iter().map(|&x| low_cut.process(x)).collect();
+        let out = run(&mut Mixer::new(plain()), &mic, &music, 128, (1.0, 1.0));
+        for i in 48..9600 {
+            for side in 0..2 {
+                let expected = expected_voice[i - 48] + music[2 * (i - 48) + side];
+                let got = out.mix[2 * i + side];
+                assert!(
+                    (got - expected).abs() <= 1e-4,
+                    "{got} not {expected} at {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn external_gain_zero_is_silent() {
+        let mic = sine(1000.0, 0.2, 9600);
+        let music = stereo(&sine(300.0, 0.2, 9600));
+        let mut m = Mixer::new(plain());
+        run(&mut m, &mic, &music, 128, (1.0, 1.0));
+        let out = run(&mut m, &mic, &music, 128, (0.0, 0.0));
+        assert_eq!(peak(&out.mix[2 * 960..]), 0.0);
+    }
+
+    #[test]
+    fn external_gains_are_separate() {
+        let mic = sine(1000.0, 0.2, 9600);
+        let music = stereo(&sine(300.0, 0.2, 9600));
+        let silence = vec![0.0; 19_200];
+        let mut m = Mixer::new(plain());
+        run(&mut m, &mic, &music, 128, (0.0, 1.0));
+        let out = run(&mut m, &mic, &silence, 128, (0.0, 1.0));
+        assert_eq!(peak(&out.mix[2 * 960..]), 0.0);
+        let out = run(&mut m, &mic, &music, 128, (0.0, 1.0));
+        assert!((peak(&out.mix[2 * 960..]) - 0.2).abs() < 0.001);
+        run(&mut m, &mic, &music, 128, (1.0, 0.0));
+        let out = run(&mut m, &[0.0; 9600], &music, 128, (1.0, 0.0));
+        assert!(peak(&out.mix[2 * 9000..]) < 1e-6);
+    }
+
+    #[test]
+    fn buses_keep_their_level_when_the_volume_is_down() {
+        let p = plain();
+        p.set(ParamId::MasterGain, -40.0);
+        let mic = sine(1000.0, 0.2, 9600);
+        let music = stereo(&sine(300.0, 0.3, 9600));
+        let out = run(&mut Mixer::new(p), &mic, &music, 128, (0.5, 0.5));
+        assert!((peak(&out.voice[9600..]) - 0.2).abs() < 0.002);
+        assert!((peak(&out.music[9600..]) - 0.3).abs() < 0.002);
+        assert!((peak(&out.mix[9600..]) - 0.0025).abs() < 0.0002);
+    }
+
+    #[test]
+    fn howl_is_reported_once() {
+        let p = plain();
+        p.set(ParamId::AntiHowlOn, 1.0);
+        let mut m = Mixer::new(p.clone());
+        let flags = m.flags();
+        // Each of these pure swelling tones takes a notch, until none is left.
+        for i in 0..7 {
+            assert!(!flags.take_howl_ducked());
+            let mut mic = sine(500.0 + 700.0 * f64::from(i), 0.4, 14_000);
+            for (i, x) in mic.iter_mut().enumerate() {
+                *x *= db_to_gain(-30.0 + i as f32 / 800.0);
+            }
+            mic.resize(62_000, 0.0);
+            run(&mut m, &mic, &[0.0; 124_000], 128, (1.0, 1.0));
+        }
+        assert!(flags.take_howl_ducked());
+        assert!(!flags.take_howl_ducked());
+    }
+
+    #[test]
+    fn music_goes_down_while_singing() {
+        let p = plain();
+        p.set(ParamId::DuckOn, 1.0);
+        p.set(ParamId::MusicMid, 3.0);
+        let mut m = Mixer::new(p);
+        // It takes some seconds to learn how little of the music the microphone hears.
+        let music = stereo(&sine(1000.0, 0.1, 4 * 48_000));
+        let quiet = run(&mut m, &[0.0; 4 * 48_000], &music, 128, (1.0, 1.0));
+        assert!((peak(&quiet.music[48_000..]) - 0.1413).abs() < 0.002);
+        let sung = run(
+            &mut m,
+            &sine(300.0, 0.3, 4 * 48_000),
+            &music,
+            128,
+            (1.0, 1.0),
+        );
+        assert!((peak(&sung.music[48_000..]) - 0.0708).abs() < 0.002);
+    }
+
+    #[test]
+    fn louder_speakers_are_not_a_voice() {
+        let p = plain();
+        p.set(ParamId::DuckOn, 1.0);
+        p.set(ParamId::MasterGain, -20.0);
+        let mut m = Mixer::new(p.clone());
+        let left = Noise::new(13).block(5 * 48_000, -20.0);
+        let music = stereo(&left);
+        let leak = |gain: f32| -> Vec<f32> { left.iter().map(|x| x * gain).collect() };
+        run(&mut m, &leak(0.05), &music, 128, (1.0, 1.0));
+        // The master goes up by 20 dB, and so does the music in the microphone.
+        p.set(ParamId::MasterGain, 0.0);
+        let out = run(&mut m, &leak(0.5), &music, 128, (1.0, 1.0));
+        assert!((rms_db(&out.music) - rms_db(&music)).abs() < 0.1);
+        // The same through the Windows volume.
+        let out = run(&mut m, &leak(0.05), &music, 128, (0.1, 0.1));
+        assert!((rms_db(&out.music) - rms_db(&music)).abs() < 0.1);
+        let out = run(&mut m, &leak(0.5), &music, 128, (1.0, 1.0));
+        assert!((rms_db(&out.music) - rms_db(&music)).abs() < 0.1);
+    }
+
+    #[test]
+    fn block_length_does_not_matter() {
+        let mic = Noise::new(3).block(8192, -20.0);
+        let music = Noise::new(4).block(16_384, -20.0);
+        let go = |block| {
+            let mut m = Mixer::new(Arc::new(ParamStore::new()));
+            run(&mut m, &mic, &music, block, (1.0, 0.7))
+        };
+        let reference = go(128);
+        for block in [1, 7, 441, 2048] {
+            let out = go(block);
+            assert_eq!(out.mix, reference.mix, "block of {block}");
+            assert_eq!(out.voice, reference.voice, "block of {block}");
+            assert_eq!(out.music, reference.music, "block of {block}");
+        }
+    }
+}
