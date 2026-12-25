@@ -1,0 +1,23 @@
+# Kiểm tra trên máy thật
+
+Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnpm test`) không thay được các mục này.
+
+| Mục | Mong đợi | Kết quả |
+| --- | --- | --- |
+| Trễ trên loa bo mạch chủ | Không quá 20 ms | Đo bằng `latency-probe`: 20,8 ms. Chưa đo lại với app |
+| Trễ trên Razer, app giữ riêng | Không quá 20 ms | Đo bằng `latency-probe`: 16,2 ms. Chưa đo lại với app |
+| Trễ trên Razer, dùng chung | Không quá 35 ms | Không đạt: 71,0 ms. Chưa đo lại sau khi thử bỏ qua hiệu ứng của driver |
+| Chạy liên tục 2 giờ | Không hụt tiếng, trễ không tăng | Chưa làm |
+| Tắt tiếng | Loa mặc định và âm lượng CABLE trở lại như cũ | Chưa làm |
+| Kết thúc app bằng Task Manager | Loa cũ trở lại | Chưa làm |
+| Ngủ rồi thức | Tiếng đã tắt, loa cũ trở lại | Chưa làm |
+| Đang hát thì khởi động lại Windows (người dùng tự mở app) | Loa cũ trở lại | Chưa làm |
+| Rút micro khi đang hát | Nhạc vẫn chạy, có cảnh báo, bật lại giọng được | Chưa làm |
+| Rút thiết bị phát | Tiếng tắt, loa cũ trở lại, không tự phát ra loa khác | Chưa làm |
+| Đổi loa ngoài ↔ Razer khi đang hát | Dưới 1 giây, đúng âm lượng đã nhớ | Chưa làm |
+| Phím âm lượng và phím tắt tiếng | Tác dụng cả giọng lẫn nhạc | Chưa làm |
+| Bật FxSound khi đang hát | Cảnh báo đúng | Chưa làm |
+| Micro cách loa 1 m, tăng đến khi hú | Giọng được hạ trong 1 giây | Chưa làm |
+| Ngân một nốt 5 giây | Không bị hạ nhầm | Chưa làm |
+| Thu âm, có đổi loa giữa chừng | Ba file khớp nhau, có khoảng lặng đúng chỗ | Chưa làm |
+| Hát thử bốn mẫu | Nghe vừa tai, đã chỉnh theo người dùng | Chưa làm |
