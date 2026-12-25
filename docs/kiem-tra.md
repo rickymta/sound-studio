@@ -22,7 +22,7 @@ Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnp
 | Thu âm, có đổi loa giữa chừng | Ba file khớp nhau, có khoảng lặng đúng chỗ | Chưa làm |
 | Hát thử bốn mẫu | Nghe vừa tai, đã chỉnh theo người dùng | Chưa làm |
 | Nghe nhạc: bật, tắt, so sánh Làm đẹp nhạc | Micro không mở (biểu tượng micro của Windows không hiện), nhạc không lách tách | Chưa làm |
-| Độ to khi Nghe nhạc so với FxSound | Không nhỏ hơn rõ rệt | Người dùng so: 24–26 ở đây bằng 20 với FxSound. Đã bù khoảng 3 dB, chưa so lại |
+| Độ to khi Nghe nhạc so với FxSound | Không nhỏ hơn rõ rệt | Đạt với v0.0.1 trên Razer Chat: người dùng xác nhận mức 20 bằng mức 20 cũ |
 | Đổi Nghe nhạc ↔ Hát khi nhạc đang chạy | Ngắt dưới 1 giây, nhạc không át giọng | Chưa làm |
 | Đóng cửa sổ, mở lại từ khay, Thoát | Tiếng vẫn chạy; Thoát thì loa cũ trở lại | Chưa làm |
 | Mở app sau khi vừa dùng Hát | Vào Nghe nhạc, tự bật tiếng, micro không mở, tai nghe giữ nguyên mức | Chưa làm |
