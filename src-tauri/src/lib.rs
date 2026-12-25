@@ -1,0 +1,309 @@
+//! Tauri shell: passes commands to the session and its state back to the interface.
+
+mod session;
+mod store;
+mod system;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use karaoke_audio::devices::{DeviceWatch, watch_devices};
+use karaoke_audio::engine::{Meters, play_test_sound};
+use karaoke_dsp::params::{ParamStore, by_key};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+use session::{AppState, Reply, Session, Take, describe};
+use store::{Preset, Store};
+use system::{RealAudio, RealRouting, SleepWatch, watch_sleep};
+
+const TICK: Duration = Duration::from_millis(50);
+const CABLE_PAGE: &str = "https://vb-audio.com/Cable/";
+
+struct Shared {
+    session: Mutex<Session>,
+    /// Beside the session, so that controls move even while a device is being opened.
+    params: Arc<ParamStore>,
+    params_moved: Arc<AtomicBool>,
+    /// What the interface was told last.
+    told: Mutex<Option<AppState>>,
+}
+
+type App = Arc<Shared>;
+
+impl Shared {
+    fn session(&self) -> MutexGuard<'_, Session> {
+        // After a panic the session is still the only way to give the speaker back.
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sends the state if it changed. A moved control alone does not count: the interface
+    /// already knows, and an echo would fight with the finger on the fader.
+    fn tell(&self, handle: &AppHandle, state: AppState) {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = told.as_ref().is_some_and(|old| {
+            let old = AppState {
+                params: state.params.clone(),
+                ..old.clone()
+            };
+            old == state
+        });
+        if !same {
+            let _ = handle.emit("state", &state);
+            *told = Some(state);
+        }
+    }
+}
+
+/// Runs `work` away from the interface's thread, since devices can take a second to open.
+async fn with_session<T: Send + 'static>(
+    app: State<'_, App>,
+    handle: AppHandle,
+    work: impl FnOnce(&mut Session) -> T + Send + 'static,
+) -> Reply<T> {
+    let app = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut session = app.session();
+        let result = work(&mut session);
+        let state = session.state();
+        drop(session);
+        app.tell(&handle, state);
+        result
+    })
+    .await
+    .map_err(|_| "Ứng dụng gặp lỗi. Hãy đóng rồi mở lại.".to_owned())
+}
+
+#[tauri::command]
+async fn get_state(app: State<'_, App>, handle: AppHandle) -> Reply<AppState> {
+    with_session(app, handle, |s| s.state()).await
+}
+
+#[tauri::command]
+fn set_param(app: State<'_, App>, key: String, value: f32) -> Reply<f32> {
+    let id = by_key(&key).ok_or("Không có mục chỉnh này.")?;
+    let stored = app.params.set(id, value);
+    app.params_moved.store(true, Ordering::Relaxed);
+    Ok(stored)
+}
+
+#[tauri::command]
+async fn select_mic(app: State<'_, App>, handle: AppHandle, id: String) -> Reply {
+    with_session(app, handle, move |s| s.select_mic(&id)).await?
+}
+
+#[tauri::command]
+async fn select_output(app: State<'_, App>, handle: AppHandle, id: String) -> Reply {
+    with_session(app, handle, move |s| s.select_output(&id)).await?
+}
+
+#[tauri::command]
+async fn set_always_shared(app: State<'_, App>, handle: AppHandle, on: bool) -> Reply {
+    with_session(app, handle, move |s| s.set_always_shared(on)).await?
+}
+
+#[tauri::command]
+async fn start(app: State<'_, App>, handle: AppHandle) -> Reply {
+    with_session(app, handle, Session::start).await?
+}
+
+#[tauri::command]
+async fn stop(app: State<'_, App>, handle: AppHandle) -> Reply {
+    with_session(app, handle, Session::stop).await
+}
+
+#[tauri::command]
+async fn enable_voice(app: State<'_, App>, handle: AppHandle) -> Reply {
+    with_session(app, handle, Session::enable_voice).await?
+}
+
+#[tauri::command]
+async fn reclaim_default(app: State<'_, App>, handle: AppHandle) -> Reply {
+    with_session(app, handle, Session::reclaim_default).await?
+}
+
+#[tauri::command]
+async fn test_output(app: State<'_, App>, handle: AppHandle, id: String) -> Reply {
+    with_session(app, handle, move |s| {
+        s.may_test(&id)?;
+        play_test_sound(&id).map_err(|e| describe(&e))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn apply_preset(app: State<'_, App>, handle: AppHandle, id: String) -> Reply {
+    with_session(app, handle, move |s| s.apply_preset(&id)).await?
+}
+
+#[tauri::command]
+async fn save_preset(app: State<'_, App>, handle: AppHandle, name: String) -> Reply<Preset> {
+    with_session(app, handle, move |s| s.save_preset(&name)).await?
+}
+
+#[tauri::command]
+async fn rename_preset(app: State<'_, App>, handle: AppHandle, id: String, name: String) -> Reply {
+    with_session(app, handle, move |s| s.rename_preset(&id, &name)).await?
+}
+
+#[tauri::command]
+async fn delete_preset(app: State<'_, App>, handle: AppHandle, id: String) -> Reply {
+    with_session(app, handle, move |s| s.delete_preset(&id)).await?
+}
+
+#[tauri::command]
+async fn record_start(app: State<'_, App>, handle: AppHandle) -> Reply {
+    with_session(app, handle, Session::record_start).await?
+}
+
+#[tauri::command]
+async fn record_stop(app: State<'_, App>, handle: AppHandle) -> Reply<Take> {
+    with_session(app, handle, Session::record_stop).await?
+}
+
+#[tauri::command]
+async fn open_link(app: State<'_, App>, handle: AppHandle, target: String) -> Reply {
+    let failed = |_| "Không mở được. Hãy thử lại.".to_owned();
+    match target.as_str() {
+        "cable" => tauri_plugin_opener::open_url(CABLE_PAGE, None::<&str>).map_err(failed),
+        "sound-settings" => {
+            tauri_plugin_opener::open_url("ms-settings:sound", None::<&str>).map_err(failed)
+        }
+        "recordings" => {
+            let folder = with_session(app, handle, |s| s.recordings_folder()).await?;
+            std::fs::create_dir_all(&folder)
+                .map_err(|_| "Không mở được thư mục thu âm.".to_owned())?;
+            tauri_plugin_opener::open_path(folder, None::<&str>).map_err(failed)
+        }
+        _ => Err("Không có liên kết này.".into()),
+    }
+}
+
+/// The four levels the interface shows.
+#[derive(Clone, Serialize)]
+struct Levels {
+    mic: f32,
+    voice: f32,
+    music: f32,
+    master: f32,
+}
+
+impl From<Meters> for Levels {
+    fn from(m: Meters) -> Self {
+        Self {
+            mic: m.mic,
+            voice: m.voice,
+            music: m.music,
+            master: m.master,
+        }
+    }
+}
+
+fn keep_ticking(app: App, handle: AppHandle) {
+    thread::spawn(move || {
+        loop {
+            thread::sleep(TICK);
+            let mut session = app.session();
+            let meters = session.tick(Instant::now());
+            let state = session.state();
+            drop(session);
+            if let Some(meters) = meters {
+                let _ = handle.emit("meters", Levels::from(meters));
+            }
+            app.tell(&handle, state);
+        }
+    });
+}
+
+/// Kept for as long as the app runs.
+struct Watches {
+    _devices: Option<DeviceWatch>,
+    _sleep: Option<SleepWatch>,
+}
+
+fn data_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("KaraokeStudio")
+}
+
+fn recordings_dir() -> PathBuf {
+    dirs::audio_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("KaraokeStudio")
+}
+
+fn focus_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn run() {
+    // Two copies would fight over the default speaker. This must come first, so that a second
+    // one ends before it touches anything.
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main(app)
+        }));
+    builder
+        .setup(|app| {
+            let session = Session::new(
+                Box::new(RealAudio),
+                Box::new(RealRouting::new()),
+                Store::new(data_dir()),
+                recordings_dir(),
+            );
+            let shared: App = Arc::new(Shared {
+                params: session.params(),
+                params_moved: session.params_moved(),
+                session: Mutex::new(session),
+                told: Mutex::new(None),
+            });
+            app.manage(shared.clone());
+
+            let for_devices = shared.clone();
+            let devices = watch_devices(Box::new(move || for_devices.session().refresh_devices()));
+            let for_sleep = shared.clone();
+            let sleep = watch_sleep(Box::new(move || for_sleep.session().stop()));
+            app.manage(Watches {
+                _devices: devices.ok(),
+                _sleep: sleep,
+            });
+            keep_ticking(shared, app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            set_param,
+            select_mic,
+            select_output,
+            set_always_shared,
+            start,
+            stop,
+            enable_voice,
+            reclaim_default,
+            test_output,
+            apply_preset,
+            save_preset,
+            rename_preset,
+            delete_preset,
+            record_start,
+            record_stop,
+            open_link,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while starting KaraokeStudio")
+        .run(|handle, event| {
+            if let RunEvent::Exit = event {
+                let app = handle.state::<App>().inner().clone();
+                app.session().stop();
+            }
+        });
+}

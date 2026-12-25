@@ -52,8 +52,8 @@ pub enum EngineEvent {
 pub struct EngineStatus {
     /// Estimated way from microphone to speaker. `None` while either is missing.
     pub latency_ms: Option<f32>,
-    /// The output is shared with other apps although it is too slow for singing that way.
-    pub slow_output: bool,
+    /// A device is shared with other apps although it is too slow for singing that way.
+    pub slow: bool,
     pub underruns: u64,
 }
 
@@ -292,7 +292,7 @@ impl Engine {
         let mic = self.mic.as_ref().map(StreamHandle::opened);
         EngineStatus {
             latency_ms: mic.zip(output).map(|(m, o)| estimate_ms(m, o)),
-            slow_output: output.is_some_and(is_slow),
+            slow: output.is_some_and(is_slow) || mic.is_some_and(is_slow),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
         }
     }

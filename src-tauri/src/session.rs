@@ -1,0 +1,729 @@
+//! What the app is doing: which devices, on or off, which warnings. Talks to sound and Windows
+//! only through traits, so every order of events can be tested.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use karaoke_audio::devices::{AudioError, DeviceInfo, DeviceKind, suggest_mic, suggest_output};
+use karaoke_audio::engine::{
+    EngineConfig, EngineEvent, EngineStatus, Meters, check_mic, check_output, find_cable,
+};
+use karaoke_audio::recorder::{RecordError, RecordResult};
+use karaoke_dsp::params::{ParamId, ParamStore, by_key};
+use serde::Serialize;
+
+use crate::store::{
+    OutputSettings, Preset, Settings, Store, Values, all_values, apply, builtin_presets, capture,
+};
+
+/// The error is a sentence for the user.
+pub type Reply<T = ()> = Result<T, String>;
+
+pub trait Audio: Send {
+    fn devices(&self) -> Result<Vec<DeviceInfo>, AudioError>;
+    fn start(
+        &self,
+        config: &EngineConfig,
+        params: Arc<ParamStore>,
+    ) -> Result<Box<dyn Sound>, AudioError>;
+    fn rivals(&self) -> Rivals;
+}
+
+/// Running sound.
+pub trait Sound: Send {
+    fn close_output(&mut self);
+    fn open_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError>;
+    fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError>;
+    fn poll(&mut self) -> Vec<EngineEvent>;
+    fn meters(&self) -> Meters;
+    fn status(&self) -> EngineStatus;
+    fn record_start(&mut self, dir: &Path) -> Result<PathBuf, RecordError>;
+    fn record_stop(&mut self) -> Option<RecordResult>;
+    fn stop(self: Box<Self>);
+}
+
+/// Other programs that get in the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rivals {
+    pub fxsound: bool,
+    pub deckstudio_mic: bool,
+}
+
+#[derive(Debug)]
+pub enum TakeError {
+    /// Nothing would give the speaker back after a crash, so it must not be taken.
+    NoGuard,
+    /// Windows did not allow the change; the old speaker is still the default.
+    Refused,
+}
+
+pub trait Routing: Send {
+    fn take(&mut self, fallback: &str) -> Result<(), TakeError>;
+    /// Gives the default speaker back. Harmless when it was not taken.
+    fn restore(&mut self) -> Result<(), String>;
+    fn is_ours(&self) -> bool;
+    fn reclaim(&mut self) -> Result<(), String>;
+    fn set_fallback(&mut self, id: &str);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Notice {
+    CableMissing,
+    DefaultTaken,
+    FxsoundRunning,
+    DeckstudioMic,
+    NoMusic,
+    Bluetooth,
+    SharedFallback,
+    MicLost,
+    OutputLost,
+    HowlDucked,
+    PolicyFailed,
+    DiskFull,
+    RecordError,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Take {
+    pub folder: String,
+    pub seconds: f64,
+    pub dropped: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recording {
+    pub started_at: Option<u64>,
+    pub last: Option<Take>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    pub running: bool,
+    pub voice_on: bool,
+    pub mic_id: Option<String>,
+    pub output_id: Option<String>,
+    pub devices: Vec<DeviceInfo>,
+    pub params: Values,
+    pub presets: Vec<Preset>,
+    pub preset_id: Option<String>,
+    pub always_shared: bool,
+    pub latency_ms: Option<f32>,
+    pub cable_installed: bool,
+    pub notices: Vec<Notice>,
+    pub recording: Recording,
+}
+
+/// Things that went wrong and stay on screen until something is done about them.
+#[derive(Default)]
+struct Trouble {
+    default_taken: bool,
+    no_music: bool,
+    mic_lost: bool,
+    output_lost: bool,
+    policy_failed: bool,
+    disk_full: bool,
+    record_error: bool,
+    howl_until: Option<Instant>,
+    rivals: Rivals,
+}
+
+const SLOW_CHECK: Duration = Duration::from_secs(1);
+const NO_MUSIC_AFTER: Duration = Duration::from_secs(10);
+const HOWL_SHOWN: Duration = Duration::from_secs(6);
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+/// −60 dBFS; an idle cable gives exact silence.
+const MUSIC_FLOOR: f32 = 0.001;
+
+pub struct Session {
+    audio: Box<dyn Audio>,
+    routing: Box<dyn Routing>,
+    store: Store,
+    params: Arc<ParamStore>,
+    /// Set whenever a control moved.
+    params_moved: Arc<AtomicBool>,
+    settings: Settings,
+    presets: Vec<Preset>,
+    devices: Vec<DeviceInfo>,
+    recordings_dir: PathBuf,
+    sound: Option<Box<dyn Sound>>,
+    voice_on: bool,
+    trouble: Trouble,
+    recording: Recording,
+    /// The speaker could not be given back; tried again until it works.
+    restore_pending: bool,
+    music_heard: Option<Instant>,
+    slow_checked: Option<Instant>,
+    save_at: Option<Instant>,
+}
+
+impl Session {
+    pub fn new(
+        audio: Box<dyn Audio>,
+        mut routing: Box<dyn Routing>,
+        store: Store,
+        recordings_dir: PathBuf,
+    ) -> Self {
+        // After a crash this may be the first chance to give the speaker back.
+        let restore_pending = routing.restore().is_err();
+        let settings = store.load_settings();
+        let params = Arc::new(ParamStore::new());
+        for (key, &value) in &settings.params {
+            if let Some(id) = by_key(key) {
+                params.set(id, value);
+            }
+        }
+        let presets = store.load_presets();
+        let mut session = Self {
+            audio,
+            routing,
+            store,
+            params,
+            params_moved: Arc::default(),
+            settings,
+            presets,
+            devices: Vec::new(),
+            recordings_dir,
+            sound: None,
+            voice_on: false,
+            trouble: Trouble::default(),
+            recording: Recording::default(),
+            restore_pending,
+            music_heard: None,
+            slow_checked: None,
+            save_at: None,
+        };
+        session.refresh_devices();
+        session.load_output_settings();
+        session
+    }
+
+    pub fn params(&self) -> Arc<ParamStore> {
+        self.params.clone()
+    }
+
+    pub fn params_moved(&self) -> Arc<AtomicBool> {
+        self.params_moved.clone()
+    }
+
+    pub fn refresh_devices(&mut self) {
+        if let Ok(devices) = self.audio.devices() {
+            self.devices = devices;
+        }
+        if self.settings.mic_id.is_none() {
+            self.settings.mic_id = suggest_mic(&self.devices).map(|d| d.id.clone());
+        }
+        if self.settings.output_id.is_none() {
+            self.settings.output_id = suggest_output(&self.devices).map(|d| d.id.clone());
+        }
+    }
+
+    fn device(&self, id: &str) -> Reply<&DeviceInfo> {
+        self.devices
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| "Thiết bị này không còn cắm vào máy.".to_owned())
+    }
+
+    pub fn state(&self) -> AppState {
+        let status = self.sound.as_ref().map(|s| s.status());
+        AppState {
+            running: self.sound.is_some(),
+            voice_on: self.voice_on,
+            mic_id: self.settings.mic_id.clone(),
+            output_id: self.settings.output_id.clone(),
+            devices: self.devices.clone(),
+            params: all_values(&self.params),
+            presets: builtin_presets()
+                .into_iter()
+                .chain(self.presets.iter().cloned())
+                .collect(),
+            preset_id: self.settings.preset_id.clone(),
+            always_shared: self.settings.always_shared,
+            // Steps of a tenth, or it would count as a change all the time.
+            latency_ms: status
+                .and_then(|s| s.latency_ms)
+                .map(|ms| (ms * 10.0).round() / 10.0),
+            cable_installed: find_cable(&self.devices).is_some(),
+            notices: self.notices(status),
+            recording: self.recording.clone(),
+        }
+    }
+
+    fn notices(&self, status: Option<EngineStatus>) -> Vec<Notice> {
+        let running = self.sound.is_some();
+        let t = &self.trouble;
+        let bluetooth = [&self.settings.mic_id, &self.settings.output_id]
+            .into_iter()
+            .flatten()
+            .any(|id| {
+                self.device(id)
+                    .is_ok_and(|d| d.kind == DeviceKind::Bluetooth)
+            });
+        [
+            (Notice::OutputLost, t.output_lost),
+            (Notice::MicLost, t.mic_lost),
+            (Notice::HowlDucked, running && t.howl_until.is_some()),
+            (Notice::DefaultTaken, running && t.default_taken),
+            (
+                Notice::PolicyFailed,
+                t.policy_failed || self.restore_pending,
+            ),
+            (
+                Notice::CableMissing,
+                find_cable(&self.devices).is_none() && !self.devices.is_empty(),
+            ),
+            (Notice::DiskFull, t.disk_full),
+            (Notice::RecordError, t.record_error),
+            (Notice::NoMusic, running && t.no_music),
+            (Notice::DeckstudioMic, running && t.rivals.deckstudio_mic),
+            (Notice::FxsoundRunning, running && t.rivals.fxsound),
+            (Notice::SharedFallback, status.is_some_and(|s| s.slow)),
+            (Notice::Bluetooth, bluetooth),
+        ]
+        .into_iter()
+        .filter_map(|(notice, shown)| shown.then_some(notice))
+        .collect()
+    }
+
+    // ---- On and off ----
+
+    pub fn start(&mut self) -> Reply {
+        if self.sound.is_some() {
+            return Ok(());
+        }
+        self.refresh_devices();
+        if find_cable(&self.devices).is_none() {
+            return Err("Máy chưa có VB-CABLE. Hãy cài trước khi bật tiếng.".into());
+        }
+        let (Some(mic_id), Some(output_id)) = (
+            self.settings.mic_id.clone(),
+            self.settings.output_id.clone(),
+        ) else {
+            return Err("Hãy chọn micro và loa.".into());
+        };
+        let config = EngineConfig {
+            mic_id,
+            output_id: output_id.clone(),
+            always_shared: self.settings.always_shared,
+        };
+        let sound = self
+            .audio
+            .start(&config, self.params.clone())
+            .map_err(|e| describe(&e))?;
+
+        // Only now, so that a device that does not open leaves Windows as it was.
+        self.trouble = Trouble::default();
+        match self.routing.take(&output_id) {
+            Ok(()) => self.restore_pending = false,
+            Err(TakeError::Refused) => self.trouble.policy_failed = true,
+            Err(TakeError::NoGuard) => {
+                sound.stop();
+                return Err(
+                    "Thiếu một phần của ứng dụng (karaoke-guard) nên không bật được. Hãy cài lại KaraokeStudio."
+                        .into(),
+                );
+            }
+        }
+        self.sound = Some(sound);
+        self.voice_on = true;
+        self.music_heard = None;
+        self.slow_checked = None;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        self.record_end();
+        if let Some(sound) = self.sound.take() {
+            sound.stop();
+            self.give_back();
+        }
+        self.voice_on = false;
+        self.trouble = Trouble {
+            disk_full: self.trouble.disk_full,
+            record_error: self.trouble.record_error,
+            ..Trouble::default()
+        };
+        self.save_now();
+    }
+
+    fn give_back(&mut self) {
+        self.restore_pending = self.routing.restore().is_err();
+    }
+
+    pub fn enable_voice(&mut self) -> Reply {
+        let Some(sound) = &mut self.sound else {
+            return Err("Hãy bật tiếng trước.".into());
+        };
+        let Some(id) = &self.settings.mic_id else {
+            return Err("Hãy chọn micro.".into());
+        };
+        sound.reopen_mic(id).map_err(|e| describe(&e))?;
+        self.voice_on = true;
+        self.trouble.mic_lost = false;
+        Ok(())
+    }
+
+    pub fn reclaim_default(&mut self) -> Reply {
+        if self.sound.is_none() {
+            return Ok(());
+        }
+        self.routing.reclaim().map_err(|_| {
+            "Windows không cho chuyển loa. Hãy tự chọn CABLE Input trong cài đặt âm thanh."
+                .to_owned()
+        })?;
+        self.trouble.default_taken = false;
+        Ok(())
+    }
+
+    // ---- Devices ----
+
+    pub fn select_mic(&mut self, id: &str) -> Reply {
+        check_mic(self.device(id)?).map_err(|e| describe(&e))?;
+        self.settings.mic_id = Some(id.to_owned());
+        self.save_soon();
+        if self.sound.is_some()
+            && let Err(e) = self.enable_voice()
+        {
+            self.voice_on = false;
+            self.trouble.mic_lost = true;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn select_output(&mut self, id: &str) -> Reply {
+        check_output(self.device(id)?).map_err(|e| describe(&e))?;
+        self.trouble.output_lost = false;
+        if self.settings.output_id.as_deref() == Some(id) {
+            return Ok(());
+        }
+        // The old device falls silent before the volume of the new one applies, and the other
+        // way round: neither may ever play at the level meant for the other.
+        if let Some(sound) = &mut self.sound {
+            sound.close_output();
+        }
+        self.keep_output_settings();
+        self.settings.output_id = Some(id.to_owned());
+        self.load_output_settings();
+        self.save_soon();
+        self.reopen_output()
+    }
+
+    pub fn set_always_shared(&mut self, on: bool) -> Reply {
+        if self.settings.always_shared == on {
+            return Ok(());
+        }
+        self.settings.always_shared = on;
+        self.save_soon();
+        self.reopen_output()
+    }
+
+    /// Opens the chosen output if sound is on. If that fails, sound goes off.
+    fn reopen_output(&mut self) -> Reply {
+        let (Some(sound), Some(id)) = (&mut self.sound, &self.settings.output_id) else {
+            return Ok(());
+        };
+        if let Err(e) = sound.open_output(id, self.settings.always_shared) {
+            self.stop();
+            self.trouble.output_lost = true;
+            return Err(describe(&e));
+        }
+        self.routing.set_fallback(id);
+        Ok(())
+    }
+
+    /// Whether a test sound may be played there now.
+    pub fn may_test(&self, id: &str) -> Reply {
+        if self.sound.is_some() {
+            return Err("Hãy tắt tiếng trước khi thử loa.".into());
+        }
+        check_output(self.device(id)?).map_err(|e| describe(&e))
+    }
+
+    fn keep_output_settings(&mut self) {
+        if let Some(id) = self.settings.output_id.clone() {
+            let now = OutputSettings {
+                master_gain: self.params.get(ParamId::MasterGain),
+                anti_howl: self.params.is_on(ParamId::AntiHowlOn),
+            };
+            self.settings.outputs.insert(id, now);
+        }
+    }
+
+    fn load_output_settings(&mut self) {
+        let Some(id) = &self.settings.output_id else {
+            return;
+        };
+        let of_device = self.settings.outputs.get(id).copied().unwrap_or_default();
+        self.params.set(ParamId::MasterGain, of_device.master_gain);
+        self.params.set(
+            ParamId::AntiHowlOn,
+            f32::from(u8::from(of_device.anti_howl)),
+        );
+    }
+
+    // ---- Presets ----
+
+    pub fn apply_preset(&mut self, id: &str) -> Reply {
+        let preset = builtin_presets()
+            .into_iter()
+            .chain(self.presets.iter().cloned())
+            .find(|p| p.id == id)
+            .ok_or("Mẫu này không còn nữa.")?;
+        apply(&self.params, &preset.params);
+        self.settings.preset_id = Some(preset.id);
+        self.save_soon();
+        Ok(())
+    }
+
+    fn check_name(&self, name: &str, own_id: Option<&str>) -> Reply<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Hãy đặt tên cho mẫu.".into());
+        }
+        if name.chars().count() > 40 {
+            return Err("Tên mẫu dài quá, tối đa 40 ký tự.".into());
+        }
+        let taken = builtin_presets()
+            .iter()
+            .chain(&self.presets)
+            .any(|p| Some(p.id.as_str()) != own_id && p.name.to_lowercase() == name.to_lowercase());
+        if taken {
+            return Err("Đã có mẫu tên này. Hãy đặt tên khác.".into());
+        }
+        Ok(name.to_owned())
+    }
+
+    pub fn save_preset(&mut self, name: &str) -> Reply<Preset> {
+        let name = self.check_name(name, None)?;
+        let mut number = unix_ms();
+        while self
+            .presets
+            .iter()
+            .any(|p| p.id == format!("user-{number}"))
+        {
+            number += 1;
+        }
+        let preset = Preset {
+            id: format!("user-{number}"),
+            name,
+            builtin: false,
+            params: capture(&self.params),
+        };
+        self.change_presets(|presets| presets.push(preset.clone()))?;
+        self.settings.preset_id = Some(preset.id.clone());
+        self.save_soon();
+        Ok(preset)
+    }
+
+    pub fn rename_preset(&mut self, id: &str, name: &str) -> Reply {
+        self.own_preset(id)?;
+        let name = self.check_name(name, Some(id))?;
+        self.change_presets(|presets| {
+            for preset in presets.iter_mut().filter(|p| p.id == id) {
+                preset.name.clone_from(&name);
+            }
+        })
+    }
+
+    pub fn delete_preset(&mut self, id: &str) -> Reply {
+        self.own_preset(id)?;
+        self.change_presets(|presets| presets.retain(|p| p.id != id))?;
+        if self.settings.preset_id.as_deref() == Some(id) {
+            self.settings.preset_id = None;
+            self.save_soon();
+        }
+        Ok(())
+    }
+
+    fn own_preset(&self, id: &str) -> Reply {
+        if builtin_presets().iter().any(|p| p.id == id) {
+            return Err("Không sửa hay xoá được mẫu có sẵn.".into());
+        }
+        if !self.presets.iter().any(|p| p.id == id) {
+            return Err("Mẫu này không còn nữa.".into());
+        }
+        Ok(())
+    }
+
+    /// Changes the presets only if the change also reached the disk.
+    fn change_presets(&mut self, change: impl FnOnce(&mut Vec<Preset>)) -> Reply {
+        let mut presets = self.presets.clone();
+        change(&mut presets);
+        self.store
+            .save_presets(&presets)
+            .map_err(|_| "Không ghi được mẫu xuống ổ đĩa.".to_owned())?;
+        self.presets = presets;
+        Ok(())
+    }
+
+    // ---- Recording ----
+
+    pub fn record_start(&mut self) -> Reply {
+        let Some(sound) = &mut self.sound else {
+            return Err("Hãy bật tiếng trước khi thu.".into());
+        };
+        if self.recording.started_at.is_some() {
+            return Ok(());
+        }
+        self.trouble.disk_full = false;
+        self.trouble.record_error = false;
+        sound.record_start(&self.recordings_dir).map_err(|e| {
+            match e {
+                RecordError::DiskFull => "Ổ đĩa đã đầy nên không thu được.",
+                _ => "Không tạo được file thu âm trong thư mục Nhạc.",
+            }
+            .to_owned()
+        })?;
+        self.recording.started_at = Some(unix_ms());
+        Ok(())
+    }
+
+    pub fn record_stop(&mut self) -> Reply<Take> {
+        self.record_end()
+            .ok_or_else(|| "Hiện không thu âm.".to_owned())
+    }
+
+    fn record_end(&mut self) -> Option<Take> {
+        self.recording.started_at.take()?;
+        let result = self.sound.as_mut()?.record_stop()?;
+        match result.error {
+            Some(RecordError::DiskFull) => self.trouble.disk_full = true,
+            Some(_) => self.trouble.record_error = true,
+            None => {}
+        }
+        let take = Take {
+            folder: result.folder.to_string_lossy().into_owned(),
+            seconds: result.seconds,
+            dropped: result.dropped,
+        };
+        self.recording.last = Some(take.clone());
+        Some(take)
+    }
+
+    /// The last take's folder, else the one all takes go to.
+    pub fn recordings_folder(&self) -> PathBuf {
+        self.recording
+            .last
+            .as_ref()
+            .map(|t| PathBuf::from(&t.folder))
+            .filter(|f| f.is_dir())
+            .unwrap_or_else(|| self.recordings_dir.clone())
+    }
+
+    // ---- Time ----
+
+    /// Called about 20 times a second. Returns the levels while sound is on.
+    pub fn tick(&mut self, now: Instant) -> Option<Meters> {
+        if self.params_moved.swap(false, Ordering::Relaxed) {
+            self.save_soon_at(now);
+        }
+        if self.save_at.is_some_and(|at| now >= at) {
+            self.save_now();
+        }
+        if self.trouble.howl_until.is_some_and(|until| now >= until) {
+            self.trouble.howl_until = None;
+        }
+        let events = self.sound.as_mut().map(|s| s.poll()).unwrap_or_default();
+        for event in events {
+            self.on_event(event, now);
+        }
+        let meters = self.sound.as_ref().map(|s| s.meters());
+        if let Some(m) = meters {
+            let heard = *self.music_heard.get_or_insert(now);
+            if m.music_in > MUSIC_FLOOR {
+                self.music_heard = Some(now);
+                self.trouble.no_music = false;
+            } else if now.duration_since(heard) >= NO_MUSIC_AFTER {
+                self.trouble.no_music = true;
+            }
+        }
+        if self
+            .slow_checked
+            .is_none_or(|at| now.duration_since(at) >= SLOW_CHECK)
+        {
+            self.slow_checked = Some(now);
+            if self.sound.is_some() {
+                self.trouble.rivals = self.audio.rivals();
+                self.trouble.default_taken = !self.trouble.policy_failed && !self.routing.is_ours();
+            } else if self.restore_pending {
+                self.give_back();
+            }
+        }
+        meters
+    }
+
+    fn on_event(&mut self, event: EngineEvent, now: Instant) {
+        match event {
+            EngineEvent::MicLost => {
+                self.voice_on = false;
+                self.trouble.mic_lost = true;
+                self.refresh_devices();
+            }
+            // No other output is chosen by itself: sudden sound from speakers can howl.
+            EngineEvent::OutputLost => {
+                self.stop();
+                self.trouble.output_lost = true;
+                self.refresh_devices();
+            }
+            EngineEvent::MusicLost => {
+                self.stop();
+                self.refresh_devices();
+            }
+            EngineEvent::HowlDucked => self.trouble.howl_until = Some(now + HOWL_SHOWN),
+            EngineEvent::RecordingFailed { .. } => {
+                self.record_end();
+            }
+        }
+    }
+
+    // ---- Saving ----
+
+    fn save_soon(&mut self) {
+        self.save_soon_at(Instant::now());
+    }
+
+    fn save_soon_at(&mut self, now: Instant) {
+        self.save_at.get_or_insert(now + SAVE_DELAY);
+    }
+
+    /// A failure is not reported: the app works on, and the next change tries again.
+    pub fn save_now(&mut self) {
+        self.save_at = None;
+        self.keep_output_settings();
+        self.settings.params = all_values(&self.params);
+        let _ = self.store.save_settings(&self.settings);
+    }
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn describe(error: &AudioError) -> String {
+    match error {
+        AudioError::DeviceGone => "Không tìm thấy micro, loa hoặc CABLE. Hãy kiểm tra dây cắm.",
+        AudioError::FormatUnsupported => "Thiết bị này không dùng được với ứng dụng.",
+        AudioError::InUse => {
+            "Một app khác đang giữ riêng thiết bị này. Hãy đóng app đó rồi thử lại."
+        }
+        AudioError::Forbidden(DeviceKind::FxSound) => {
+            "Không phát qua FxSound được. Hãy chọn thẳng loa hoặc tai nghe."
+        }
+        AudioError::Forbidden(_) => "Không chọn được CABLE, vì đó là đường nhạc đi vào ứng dụng.",
+        AudioError::Windows(detail) => return format!("Windows báo lỗi âm thanh: {detail}"),
+    }
+    .to_owned()
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

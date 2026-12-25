@@ -1,0 +1,551 @@
+use super::*;
+use karaoke_audio::devices::Direction;
+use std::sync::Mutex;
+use tempfile::TempDir;
+
+/// Everything the fakes were asked to do, in order.
+#[derive(Default)]
+struct World {
+    log: Vec<String>,
+    events: Vec<EngineEvent>,
+    music_in: f32,
+    fail_start: bool,
+    fail_output: bool,
+    fail_mic: bool,
+    refuse_take: bool,
+    no_guard: bool,
+    fail_restore: bool,
+    taken: bool,
+    stolen: bool,
+    rivals: Rivals,
+    params: Option<Arc<ParamStore>>,
+}
+
+type Shared = Arc<Mutex<World>>;
+
+fn say(world: &Shared, what: impl Into<String>) {
+    world.lock().unwrap().log.push(what.into());
+}
+
+struct FakeAudio(Shared, Vec<DeviceInfo>);
+struct FakeSound(Shared);
+struct FakeRouting(Shared);
+
+impl Audio for FakeAudio {
+    fn devices(&self) -> Result<Vec<DeviceInfo>, AudioError> {
+        Ok(self.1.clone())
+    }
+    fn start(
+        &self,
+        config: &EngineConfig,
+        params: Arc<ParamStore>,
+    ) -> Result<Box<dyn Sound>, AudioError> {
+        let mut world = self.0.lock().unwrap();
+        if world.fail_start {
+            return Err(AudioError::InUse);
+        }
+        world.log.push(format!("start {}", config.output_id));
+        world.params = Some(params);
+        drop(world);
+        Ok(Box::new(FakeSound(self.0.clone())))
+    }
+    fn rivals(&self) -> Rivals {
+        self.0.lock().unwrap().rivals
+    }
+}
+
+impl Sound for FakeSound {
+    fn close_output(&mut self) {
+        let mut world = self.0.lock().unwrap();
+        let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
+        world.log.push(format!("close at {gain}"));
+    }
+    fn open_output(&mut self, id: &str, _: bool) -> Result<(), AudioError> {
+        let mut world = self.0.lock().unwrap();
+        if world.fail_output {
+            return Err(AudioError::DeviceGone);
+        }
+        let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
+        world.log.push(format!("open {id} at {gain}"));
+        Ok(())
+    }
+    fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError> {
+        if self.0.lock().unwrap().fail_mic {
+            return Err(AudioError::DeviceGone);
+        }
+        say(&self.0, format!("mic {id}"));
+        Ok(())
+    }
+    fn poll(&mut self) -> Vec<EngineEvent> {
+        std::mem::take(&mut self.0.lock().unwrap().events)
+    }
+    fn meters(&self) -> Meters {
+        Meters {
+            music_in: self.0.lock().unwrap().music_in,
+            ..Meters::default()
+        }
+    }
+    fn status(&self) -> EngineStatus {
+        EngineStatus {
+            latency_ms: Some(20.84),
+            slow: false,
+            underruns: 0,
+        }
+    }
+    fn record_start(&mut self, dir: &Path) -> Result<PathBuf, RecordError> {
+        say(&self.0, "record");
+        Ok(dir.join("take"))
+    }
+    fn record_stop(&mut self) -> Option<RecordResult> {
+        say(&self.0, "record stop");
+        Some(RecordResult {
+            folder: "take".into(),
+            seconds: 2.0,
+            dropped: 0,
+            error: None,
+        })
+    }
+    fn stop(self: Box<Self>) {
+        say(&self.0, "stop");
+    }
+}
+
+impl Routing for FakeRouting {
+    fn take(&mut self, fallback: &str) -> Result<(), TakeError> {
+        let mut world = self.0.lock().unwrap();
+        if world.no_guard {
+            return Err(TakeError::NoGuard);
+        }
+        if world.refuse_take {
+            return Err(TakeError::Refused);
+        }
+        world.taken = true;
+        world.log.push(format!("take {fallback}"));
+        Ok(())
+    }
+    fn restore(&mut self) -> Result<(), String> {
+        let mut world = self.0.lock().unwrap();
+        if world.fail_restore {
+            return Err("no".into());
+        }
+        world.taken = false;
+        world.log.push("restore".into());
+        Ok(())
+    }
+    fn is_ours(&self) -> bool {
+        let world = self.0.lock().unwrap();
+        world.taken && !world.stolen
+    }
+    fn reclaim(&mut self) -> Result<(), String> {
+        self.0.lock().unwrap().stolen = false;
+        Ok(())
+    }
+    fn set_fallback(&mut self, id: &str) {
+        say(&self.0, format!("fallback {id}"));
+    }
+}
+
+fn device(id: &str, direction: Direction, kind: DeviceKind) -> DeviceInfo {
+    DeviceInfo {
+        id: id.into(),
+        name: id.into(),
+        direction,
+        kind,
+        is_default: false,
+        shared_min_ms: 10.0,
+        exclusive_min_ms: 3.0,
+    }
+}
+
+fn devices() -> Vec<DeviceInfo> {
+    use DeviceKind::*;
+    vec![
+        device("mic", Direction::Capture, Normal),
+        device("mic2", Direction::Capture, Normal),
+        device("cable-out", Direction::Capture, CableOutput),
+        device("speakers", Direction::Render, Normal),
+        device("headset", Direction::Render, Normal),
+        device("cable-in", Direction::Render, CableInput),
+        device("fx", Direction::Render, FxSound),
+        device("buds", Direction::Render, Bluetooth),
+    ]
+}
+
+fn usable(device: &DeviceInfo) -> bool {
+    match device.direction {
+        Direction::Capture => check_mic(device).is_ok(),
+        Direction::Render => check_output(device).is_ok(),
+    }
+}
+
+struct Rig {
+    session: Session,
+    world: Shared,
+    dir: TempDir,
+}
+
+fn rig_with(devices: Vec<DeviceInfo>, dir: TempDir) -> Rig {
+    let world = Shared::default();
+    let session = Session::new(
+        Box::new(FakeAudio(world.clone(), devices)),
+        Box::new(FakeRouting(world.clone())),
+        Store::new(dir.path().join("settings")),
+        dir.path().join("takes"),
+    );
+    world.lock().unwrap().log.clear();
+    Rig {
+        session,
+        world,
+        dir,
+    }
+}
+
+fn rig() -> Rig {
+    let mut rig = rig_with(devices(), tempfile::tempdir().unwrap());
+    rig.session.select_output("speakers").unwrap();
+    rig
+}
+
+impl Rig {
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut self.world.lock().unwrap().log)
+    }
+    fn event(&mut self, event: EngineEvent) {
+        self.world.lock().unwrap().events.push(event);
+        self.session.tick(Instant::now());
+    }
+    fn has(&self, notice: Notice) -> bool {
+        self.session.state().notices.contains(&notice)
+    }
+    fn reopen(mut self) -> Self {
+        self.session.save_now();
+        rig_with(devices(), self.dir)
+    }
+}
+
+#[test]
+fn starts_off() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    assert!(rig.session.state().running);
+    let rig = rig.reopen();
+    let state = rig.session.state();
+    assert!(!state.running);
+    assert_eq!(state.output_id.as_deref(), Some("speakers"));
+}
+
+#[test]
+fn opening_the_app_gives_back_a_speaker_left_over_from_a_crash() {
+    let world = Shared::default();
+    world.lock().unwrap().fail_restore = true;
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::new(
+        Box::new(FakeAudio(world.clone(), devices())),
+        Box::new(FakeRouting(world.clone())),
+        Store::new(dir.path().to_owned()),
+        dir.path().to_owned(),
+    );
+    assert!(session.state().notices.contains(&Notice::PolicyFailed));
+    world.lock().unwrap().fail_restore = false;
+    session.tick(Instant::now());
+    assert_eq!(world.lock().unwrap().log, ["restore"]);
+    assert!(!session.state().notices.contains(&Notice::PolicyFailed));
+}
+
+#[test]
+fn start_order() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    assert_eq!(rig.log(), ["start speakers", "take speakers"]);
+    rig.session.stop();
+    assert_eq!(rig.log(), ["stop", "restore"]);
+}
+
+#[test]
+fn a_device_that_does_not_open_leaves_windows_alone() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().fail_start = true;
+    assert!(rig.session.start().unwrap_err().contains("app khác"));
+    assert!(rig.log().is_empty());
+    assert!(!rig.session.state().running);
+}
+
+#[test]
+fn without_a_guard_the_speaker_is_never_taken() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().no_guard = true;
+    assert!(rig.session.start().is_err());
+    assert_eq!(rig.log(), ["start speakers", "stop"]);
+    assert!(!rig.session.state().running);
+}
+
+#[test]
+fn when_windows_refuses_the_user_is_told_how_to_do_it() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().refuse_take = true;
+    rig.session.start().unwrap();
+    rig.session.tick(Instant::now());
+    assert!(rig.session.state().running);
+    assert!(rig.has(Notice::PolicyFailed));
+    assert!(!rig.has(Notice::DefaultTaken));
+}
+
+#[test]
+fn rapid_toggle() {
+    let Rig {
+        session,
+        world,
+        dir: _dir,
+    } = rig();
+    let session = Arc::new(Mutex::new(session));
+    std::thread::scope(|scope| {
+        for i in 0..20 {
+            let session = session.clone();
+            scope.spawn(move || {
+                let mut session = session.lock().unwrap();
+                if i % 2 == 0 {
+                    session.start().unwrap();
+                } else {
+                    session.stop();
+                }
+            });
+        }
+    });
+    session.lock().unwrap().stop();
+    let world = world.lock().unwrap();
+    let count = |word: &str| world.log.iter().filter(|l| l.starts_with(word)).count();
+    assert!(!world.taken);
+    assert_eq!(count("take"), count("restore"));
+    assert_eq!(count("start"), count("stop"));
+}
+
+#[test]
+fn a_speaker_that_cannot_be_given_back_is_tried_again() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.world.lock().unwrap().fail_restore = true;
+    rig.session.stop();
+    let now = Instant::now();
+    rig.session.tick(now);
+    assert!(rig.has(Notice::PolicyFailed));
+    rig.world.lock().unwrap().fail_restore = false;
+    rig.session.tick(now + Duration::from_secs(2));
+    assert!(!rig.world.lock().unwrap().taken);
+    assert!(!rig.has(Notice::PolicyFailed));
+}
+
+#[test]
+fn mic_lost() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.event(EngineEvent::MicLost);
+    let state = rig.session.state();
+    assert!(state.running && !state.voice_on);
+    // Plugging it in again changes nothing by itself.
+    rig.session.refresh_devices();
+    rig.session.tick(Instant::now());
+    assert!(!rig.session.state().voice_on && rig.has(Notice::MicLost));
+    rig.world.lock().unwrap().fail_mic = true;
+    assert!(rig.session.enable_voice().is_err());
+    assert!(rig.has(Notice::MicLost));
+    rig.world.lock().unwrap().fail_mic = false;
+    rig.session.enable_voice().unwrap();
+    assert!(rig.session.state().voice_on && !rig.has(Notice::MicLost));
+}
+
+#[test]
+fn output_lost() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.log();
+    rig.event(EngineEvent::OutputLost);
+    let state = rig.session.state();
+    assert!(!state.running);
+    assert_eq!(state.output_id.as_deref(), Some("speakers"));
+    assert!(rig.has(Notice::OutputLost));
+    assert_eq!(rig.log(), ["stop", "restore"]);
+    rig.session.start().unwrap();
+    assert!(!rig.has(Notice::OutputLost));
+}
+
+#[test]
+fn per_device_master() {
+    let mut rig = rig();
+    let params = rig.session.params();
+    params.set(ParamId::MasterGain, -5.0);
+    params.set(ParamId::AntiHowlOn, 0.0);
+    rig.session.start().unwrap();
+    rig.log();
+    // The old one closes at its own level, the new one opens at its own.
+    rig.session.select_output("headset").unwrap();
+    assert_eq!(
+        rig.log(),
+        ["close at -5", "open headset at -20", "fallback headset"]
+    );
+    assert!(params.is_on(ParamId::AntiHowlOn));
+    params.set(ParamId::MasterGain, -30.0);
+    rig.session.select_output("speakers").unwrap();
+    assert_eq!(params.get(ParamId::MasterGain), -5.0);
+    assert!(!params.is_on(ParamId::AntiHowlOn));
+
+    let mut rig = rig.reopen();
+    assert_eq!(rig.session.params().get(ParamId::MasterGain), -5.0);
+    rig.session.select_output("headset").unwrap();
+    assert_eq!(rig.session.params().get(ParamId::MasterGain), -30.0);
+}
+
+#[test]
+fn an_output_that_does_not_open_turns_sound_off() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.world.lock().unwrap().fail_output = true;
+    assert!(rig.session.select_output("headset").is_err());
+    assert!(!rig.session.state().running && rig.has(Notice::OutputLost));
+    assert!(!rig.world.lock().unwrap().taken);
+}
+
+#[test]
+fn forbidden_devices_are_refused() {
+    let mut rig = rig();
+    assert!(rig.session.select_output("cable-in").is_err());
+    assert!(rig.session.select_output("fx").is_err());
+    assert!(rig.session.select_output("mic").is_err());
+    assert!(rig.session.select_mic("cable-out").is_err());
+    assert!(rig.session.select_output("gone").is_err());
+    let count = devices().iter().filter(|d| usable(d)).count();
+    assert_eq!(count, 5);
+    rig.session.select_output("buds").unwrap();
+    assert!(rig.has(Notice::Bluetooth));
+}
+
+#[test]
+fn needs_the_cable() {
+    let without = devices()
+        .into_iter()
+        .filter(|d| !d.id.starts_with("cable"))
+        .collect();
+    let mut rig = rig_with(without, tempfile::tempdir().unwrap());
+    rig.session.select_output("speakers").unwrap();
+    assert!(!rig.session.state().cable_installed);
+    assert!(rig.has(Notice::CableMissing));
+    assert!(rig.session.start().unwrap_err().contains("VB-CABLE"));
+}
+
+#[test]
+fn warnings_while_singing() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    let begin = Instant::now();
+    rig.session.tick(begin);
+    assert!(rig.session.state().notices.is_empty());
+
+    rig.session.tick(begin + Duration::from_secs(11));
+    assert!(rig.has(Notice::NoMusic));
+    rig.world.lock().unwrap().music_in = 0.2;
+    rig.session.tick(begin + Duration::from_secs(12));
+    assert!(!rig.has(Notice::NoMusic));
+
+    rig.world.lock().unwrap().stolen = true;
+    rig.world.lock().unwrap().rivals.fxsound = true;
+    rig.session.tick(begin + Duration::from_secs(14));
+    assert!(rig.has(Notice::DefaultTaken) && rig.has(Notice::FxsoundRunning));
+    rig.session.reclaim_default().unwrap();
+    assert!(!rig.has(Notice::DefaultTaken));
+
+    rig.event(EngineEvent::HowlDucked);
+    assert!(rig.has(Notice::HowlDucked));
+    rig.session.tick(Instant::now() + Duration::from_secs(7));
+    assert!(!rig.has(Notice::HowlDucked));
+}
+
+#[test]
+fn recording_ends_with_the_sound() {
+    let mut rig = rig();
+    assert!(rig.session.record_start().is_err());
+    rig.session.start().unwrap();
+    rig.session.record_start().unwrap();
+    assert!(rig.session.state().recording.started_at.is_some());
+    rig.log();
+    rig.session.stop();
+    assert_eq!(rig.log(), ["record stop", "stop", "restore"]);
+    let recording = rig.session.state().recording;
+    assert_eq!(recording.started_at, None);
+    assert_eq!(recording.last.unwrap().seconds, 2.0);
+    assert!(rig.session.record_stop().is_err());
+}
+
+#[test]
+fn presets() {
+    let mut rig = rig();
+    rig.session.apply_preset("karaoke").unwrap();
+    let params = rig.session.params();
+    assert_eq!(params.get(ParamId::EchoTimeMs), 320.0);
+    params.set(ParamId::EchoMix, 0.6);
+
+    assert_eq!(
+        rig.session.save_preset("  ").unwrap_err(),
+        "Hãy đặt tên cho mẫu."
+    );
+    assert!(rig.session.save_preset("KARAOKE").is_err());
+    let mine = rig.session.save_preset(" Của tôi ").unwrap();
+    assert_eq!(mine.name, "Của tôi");
+    assert_eq!(rig.session.state().preset_id, Some(mine.id.clone()));
+    let second = rig.session.save_preset("Khác").unwrap();
+    assert_ne!(second.id, mine.id);
+    assert!(rig.session.rename_preset(&second.id, "của TÔI").is_err());
+    rig.session.rename_preset(&second.id, "khác").unwrap();
+
+    for id in ["studio", "nope"] {
+        assert!(rig.session.delete_preset(id).is_err());
+        assert!(rig.session.rename_preset(id, "x").is_err());
+    }
+
+    let mut rig = rig.reopen();
+    rig.session.apply_preset("studio").unwrap();
+    rig.session.apply_preset(&mine.id).unwrap();
+    assert_eq!(rig.session.params().get(ParamId::EchoMix), 0.6);
+    rig.session.delete_preset(&mine.id).unwrap();
+    assert_eq!(rig.session.state().preset_id, None);
+    assert!(rig.session.apply_preset(&mine.id).is_err());
+}
+
+#[test]
+fn moved_controls_are_saved_shortly_after() {
+    let mut rig = rig();
+    rig.session.save_now();
+    let store = Store::new(rig.dir.path().join("settings"));
+    let saved = || store.load_settings().params["echoMix"];
+    rig.session.params().set(ParamId::EchoMix, 0.7);
+    rig.session.params_moved().store(true, Ordering::Relaxed);
+    let now = Instant::now();
+    rig.session.tick(now);
+    assert_ne!(saved(), 0.7);
+    rig.session.tick(now + Duration::from_millis(600));
+    assert_eq!(saved(), 0.7);
+}
+
+/// The names the interface expects, see src/lib/types.ts.
+#[test]
+fn json_matches_the_interface() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    let json = serde_json::to_value(rig.session.state()).unwrap();
+    assert_eq!(json["voiceOn"], true);
+    assert_eq!(json["micId"], "mic");
+    assert!((json["latencyMs"].as_f64().unwrap() - 20.8).abs() < 1e-3);
+    assert_eq!(json["devices"][2]["kind"], "cableOutput");
+    assert_eq!(json["devices"][2]["direction"], "capture");
+    assert_eq!(json["devices"][2]["isDefault"], false);
+    assert_eq!(json["recording"]["startedAt"], serde_json::Value::Null);
+    assert_eq!(json["presets"][0]["builtin"], true);
+    assert_eq!(json["params"]["gateOn"], 1.0);
+    let names = [
+        Notice::FxsoundRunning,
+        Notice::DeckstudioMic,
+        Notice::NoMusic,
+    ];
+    assert_eq!(
+        serde_json::to_value(names).unwrap(),
+        serde_json::json!(["fxsoundRunning", "deckstudioMic", "noMusic"])
+    );
+}

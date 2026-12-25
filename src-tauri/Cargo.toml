@@ -1,0 +1,41 @@
+[package]
+name = "karaokestudio"
+description = "KaraokeStudio: sing along with any music on this computer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+default-run = "karaokestudio"
+
+[lib]
+name = "karaokestudio_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+karaoke-audio.workspace = true
+karaoke-dsp.workspace = true
+karaoke-routing.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.12.5", features = [] }
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.4.5"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Power",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

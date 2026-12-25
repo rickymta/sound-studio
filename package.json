@@ -11,7 +11,9 @@
     "lint": "eslint .",
     "format": "prettier --write package.json index.html \"*.{ts,js,json}\" src",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "node scripts/bundle-guard.mjs && tauri build --config src-tauri/tauri.bundle.conf.json"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
