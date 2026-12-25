@@ -132,7 +132,7 @@ mod tests {
     use crate::test_util::{Noise, peak, rms_db, sine, stereo};
 
     fn plain() -> Arc<ParamStore> {
-        let p = ParamStore::new();
+        let p = crate::test_util::unity();
         for id in [
             ParamId::GateOn,
             ParamId::CompOn,

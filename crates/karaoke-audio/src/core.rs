@@ -513,6 +513,8 @@ mod tests {
             ParamId::CompOn,
             ParamId::EchoMix,
             ParamId::ReverbMix,
+            ParamId::VoiceGain,
+            ParamId::MusicGain,
             ParamId::MasterGain,
             ParamId::AntiHowlOn,
         ] {
@@ -582,6 +584,40 @@ mod tests {
         rig.shared.windows_volume.set(0.0);
         let out = rig.run(60, 0.3, 0.5);
         assert_eq!(out[out.len() - 1], 0.0);
+    }
+
+    /// Levels of the first real try: a voice of −20 dBFS and music that is nearly full scale.
+    #[test]
+    fn with_the_defaults_a_singer_is_heard_beside_the_music() {
+        let loudness = |mic: f32, music: f32| {
+            let mut rig = rig();
+            for spec in karaoke_dsp::params::specs() {
+                rig.params.set(spec.id, spec.default);
+            }
+            rig.resume(0);
+            let mut sum = 0.0;
+            for block in 0..600 {
+                for i in 0..BLOCK {
+                    let t = (block * BLOCK + i) as f32 / SAMPLE_RATE as f32;
+                    // With vibrato: a note that never moves is taken for feedback.
+                    let x = (t * 440.0 * std::f32::consts::TAU + 4.0 * (t * 34.0).sin()).sin();
+                    let _ = rig.mic.push(x * mic);
+                    let _ = rig.music.push_entire_slice(&[x * music, x * music]);
+                }
+                let mut out = [0.0; BLOCK * 2];
+                rig.core.fill(&mut out);
+                if block >= 400 {
+                    sum += out.iter().map(|x| x * x).sum::<f32>();
+                }
+            }
+            10.0 * (sum / (200 * BLOCK * 2) as f32).log10()
+        };
+        let (voice, music) = (loudness(0.1, 0.0), loudness(0.0, 0.8));
+        assert!(voice > -30.0, "voice {voice} dB");
+        assert!(
+            (voice - music).abs() < 8.0,
+            "voice {voice} dB, music {music} dB"
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ struct World {
     no_guard: bool,
     fail_restore: bool,
     guard_dead: bool,
+    windows_gain: f32,
     taken: bool,
     stolen: bool,
     rivals: Rivals,
@@ -94,6 +95,7 @@ impl Sound for FakeSound {
             latency_ms: Some(20.84),
             slow: false,
             underruns: 0,
+            windows_gain: self.0.lock().unwrap().windows_gain,
         }
     }
     fn record_start(&mut self, dir: &Path) -> Result<PathBuf, RecordError> {
@@ -194,6 +196,7 @@ struct Rig {
 
 fn rig_with(devices: Vec<DeviceInfo>, dir: TempDir) -> Rig {
     let world = Shared::default();
+    world.lock().unwrap().windows_gain = 1.0;
     let session = Session::new(
         Box::new(FakeAudio(world.clone(), devices)),
         Box::new(FakeRouting(world.clone())),
@@ -352,7 +355,7 @@ fn a_suggested_output_starts_quietly() {
     list.lock().unwrap().push(speakers);
     session.refresh_devices();
     assert_eq!(session.state().output_id.as_deref(), Some("speakers"));
-    assert_eq!(params.get(ParamId::MasterGain), -20.0);
+    assert_eq!(params.get(ParamId::MasterGain), -6.0);
     assert!(params.is_on(ParamId::AntiHowlOn));
 }
 
@@ -457,7 +460,7 @@ fn per_device_master() {
     rig.session.select_output("headset").unwrap();
     assert_eq!(
         rig.log(),
-        ["close at -5", "open headset at -20", "fallback headset"]
+        ["close at -5", "open headset at -6", "fallback headset"]
     );
     assert!(params.is_on(ParamId::AntiHowlOn));
     params.set(ParamId::MasterGain, -30.0);
@@ -533,6 +536,19 @@ fn warnings_while_singing() {
     assert!(rig.has(Notice::HowlDucked));
     rig.session.tick(Instant::now() + Duration::from_secs(7));
     assert!(!rig.has(Notice::HowlDucked));
+}
+
+/// The first real try: Windows at 20 % (−24 dB) and the app's own volume on top of it.
+#[test]
+fn too_quiet_to_hear_is_said() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().windows_gain = 0.06;
+    rig.session.params().set(ParamId::MasterGain, -20.0);
+    assert!(!rig.has(Notice::TooQuiet));
+    rig.session.start().unwrap();
+    assert!(rig.has(Notice::TooQuiet));
+    rig.session.params().set(ParamId::MasterGain, 0.0);
+    assert!(!rig.has(Notice::TooQuiet));
 }
 
 #[test]

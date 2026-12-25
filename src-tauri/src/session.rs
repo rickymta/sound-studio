@@ -11,7 +11,7 @@ use karaoke_audio::engine::{
     EngineConfig, EngineEvent, EngineStatus, Meters, check_mic, check_output, find_cable,
 };
 use karaoke_audio::recorder::{RecordError, RecordResult};
-use karaoke_dsp::params::{ParamId, ParamStore, by_key};
+use karaoke_dsp::params::{ParamId, ParamStore, by_key, db_to_gain};
 use serde::Serialize;
 
 use crate::store::{
@@ -86,6 +86,7 @@ pub enum Notice {
     OutputLost,
     MusicLost,
     GuardLost,
+    TooQuiet,
     HowlDucked,
     PolicyFailed,
     DiskFull,
@@ -147,6 +148,8 @@ const HOWL_SHOWN: Duration = Duration::from_secs(6);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// −60 dBFS; an idle cable gives exact silence.
 const MUSIC_FLOOR: f32 = 0.001;
+/// −30 dB for all volumes together: a voice disappears long before the music does.
+const QUIET: f32 = 0.0316;
 
 pub struct Session {
     audio: Box<dyn Audio>,
@@ -295,6 +298,12 @@ impl Session {
             (Notice::NoMusic, running && t.no_music),
             (Notice::DeckstudioMic, running && t.rivals.deckstudio_mic),
             (Notice::FxsoundRunning, running && t.rivals.fxsound),
+            (
+                Notice::TooQuiet,
+                status.is_some_and(|s| {
+                    s.windows_gain * db_to_gain(self.params.get(ParamId::MasterGain)) < QUIET
+                }),
+            ),
             (Notice::SharedFallback, status.is_some_and(|s| s.slow)),
             (Notice::Bluetooth, bluetooth),
         ]

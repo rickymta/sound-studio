@@ -355,6 +355,6 @@ mod tests {
         let params = ParamStore::new();
         let values = Values::from([("masterGain".into(), 6.0), ("nonsense".into(), 1.0)]);
         apply(&params, &values);
-        assert_eq!(params.get(ParamId::MasterGain), -20.0);
+        assert_eq!(params.get(ParamId::MasterGain), -6.0);
     }
 }

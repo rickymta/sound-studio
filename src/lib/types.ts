@@ -77,6 +77,7 @@ export type Notice =
   | 'fxsoundRunning'
   | 'musicLost'
   | 'guardLost'
+  | 'tooQuiet'
   | 'deckstudioMic'
   | 'noMusic'
   | 'bluetooth'

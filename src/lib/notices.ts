@@ -32,7 +32,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   defaultTaken: {
     tone: 'warn',
-    text: 'Một app khác đã giành lại loa của Windows nên nhạc không đi qua đây nữa.',
+    text: 'Một app khác đã giành lại loa của Windows nên nhạc có thể không đi qua đây.',
     action: { label: 'Chuyển lại', run: (api) => api.reclaimDefault() },
   },
   policyFailed: {
@@ -52,6 +52,11 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   recordError: {
     tone: 'warn',
     text: 'Không ghi được file nên việc thu âm dừng lại. Phần đã thu vẫn được giữ.',
+  },
+  tooQuiet: {
+    tone: 'warn',
+    text: 'Tiếng ra đang quá nhỏ nên khó nghe thấy giọng. Hãy kéo Tổng lên, hoặc tăng âm lượng của loa này trong Windows.',
+    action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
   },
   noMusic: {
     tone: 'info',

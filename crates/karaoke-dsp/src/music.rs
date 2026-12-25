@@ -55,7 +55,10 @@ mod tests {
     fn flat_settings_change_nothing() {
         let x = Noise::new(12).block(9600, -20.0);
         assert_eq!(
-            run(&mut MusicChain::new(Arc::new(ParamStore::new())), &x),
+            run(
+                &mut MusicChain::new(Arc::new(crate::test_util::unity())),
+                &x
+            ),
             x
         );
     }
@@ -67,7 +70,7 @@ mod tests {
             (ParamId::MusicMid, 1000.0, 30.0),
             (ParamId::MusicHigh, 18_000.0, 500.0),
         ] {
-            let p = Arc::new(ParamStore::new());
+            let p = Arc::new(crate::test_util::unity());
             p.set(id, 12.0);
             let change = |hz| {
                 let x = stereo(&sine(hz, 0.05, 48_000));
@@ -80,7 +83,7 @@ mod tests {
 
     #[test]
     fn sides_stay_apart() {
-        let p = Arc::new(ParamStore::new());
+        let p = Arc::new(crate::test_util::unity());
         p.set(ParamId::MusicLow, 6.0);
         p.set(ParamId::MusicGain, -6.0);
         let x: Vec<f32> = sine(100.0, 0.1, 4800)
@@ -102,7 +105,7 @@ mod tests {
             ParamId::MusicHigh,
         ] {
             let spec = specs()[id as usize];
-            let p = Arc::new(ParamStore::new());
+            let p = Arc::new(crate::test_util::unity());
             let steady = [spec.min, spec.max].map(|v| {
                 p.set(id, v);
                 steepest(&left(&run(&mut MusicChain::new(p.clone()), &x))[24_000..])
@@ -119,7 +122,7 @@ mod tests {
 
     #[test]
     fn bad_samples_do_not_stick() {
-        let p = Arc::new(ParamStore::new());
+        let p = Arc::new(crate::test_util::unity());
         p.set(ParamId::MusicLow, 6.0);
         let mut x = stereo(&sine(440.0, 0.1, 48_000));
         let expected = run(&mut MusicChain::new(p.clone()), &x);

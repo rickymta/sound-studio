@@ -52,3 +52,13 @@ pub fn peak(x: &[f32]) -> f32 {
 pub fn steepest(x: &[f32]) -> f32 {
     x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
 }
+
+/// The usual settings, but with every volume at 0 dB.
+pub fn unity() -> crate::params::ParamStore {
+    use crate::params::{ParamId, ParamStore};
+    let params = ParamStore::new();
+    for id in [ParamId::VoiceGain, ParamId::MusicGain, ParamId::MasterGain] {
+        params.set(id, 0.0);
+    }
+    params
+}

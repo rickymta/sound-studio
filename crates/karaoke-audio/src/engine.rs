@@ -55,6 +55,8 @@ pub struct EngineStatus {
     /// A device is shared with other apps although it is too slow for singing that way.
     pub slow: bool,
     pub underruns: u64,
+    /// The Windows volumes the app applies itself, linear, 0 to 1.
+    pub windows_gain: f32,
 }
 
 /// The two ends of VB-CABLE.
@@ -378,6 +380,7 @@ impl Engine {
             latency_ms: mic.zip(output).map(|(m, o)| estimate_ms(m, o)),
             slow: output.is_some_and(is_slow) || mic.is_some_and(is_slow),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
+            windows_gain: self.shared.windows_volume.get() * self.shared.output_volume.get(),
         }
     }
 

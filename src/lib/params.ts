@@ -36,7 +36,7 @@ const percent = (initial: number, max = 1): ParamInfo => ({
 });
 
 export const PARAMS: Record<ParamKey, ParamInfo> = {
-  voiceGain: level(12, 0),
+  voiceGain: level(12, 6),
   gateOn: toggle(1),
   gateAmount: percent(0.3),
   voiceLow: tone,
@@ -49,14 +49,14 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   echoFeedback: percent(0.2, 0.85),
   reverbMix: percent(0.2),
   reverbSize: percent(0.35),
-  musicGain: level(12, 0),
+  musicGain: level(12, -8),
   musicLow: tone,
   musicMid: tone,
   musicHigh: tone,
   duckOn: toggle(0),
   duckSensitivity: percent(0.5),
   musicPitch: { min: -6, max: 6, initial: 0, step: 1, unit: 'signed' },
-  masterGain: level(6, -20),
+  masterGain: level(6, -6),
   antiHowlOn: toggle(1),
 };
 

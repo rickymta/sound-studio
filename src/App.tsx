@@ -32,7 +32,7 @@ export default function App() {
         <main className="grid min-h-0 flex-1 grid-cols-[1.55fr_1fr] grid-rows-[1fr_auto] gap-3">
           <VoicePanel className="row-span-2" />
           <MusicPanel />
-          <MasterPanel className="[@media(min-height:800px)]:min-h-60" />
+          <MasterPanel className="min-h-52 [@media(min-height:800px)]:min-h-64" />
         </main>
       </div>
       <DemoTools />

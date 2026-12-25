@@ -45,11 +45,11 @@ test('meters move only while running', async () => {
 test('each output remembers its own master level', async () => {
   const api = createDemo();
   await settle(api.selectOutput('speakers-hd'));
-  await settle(api.setParam('masterGain', -6));
+  await settle(api.setParam('masterGain', -15));
   await settle(api.selectOutput('razer-game'));
-  expect((await settle(api.getState())).params.masterGain).toBe(-20);
-  await settle(api.selectOutput('speakers-hd'));
   expect((await settle(api.getState())).params.masterGain).toBe(-6);
+  await settle(api.selectOutput('speakers-hd'));
+  expect((await settle(api.getState())).params.masterGain).toBe(-15);
 });
 
 test('a taken or empty preset name is refused in Vietnamese', async () => {

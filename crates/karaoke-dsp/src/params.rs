@@ -51,9 +51,10 @@ const fn spec(id: ParamId, key: &'static str, min: f32, max: f32, default: f32) 
 
 const COUNT: usize = 22;
 
-/// In the order of `ParamId`.
+/// In the order of `ParamId`. The three volumes start where a singer at arm's length and finished
+/// music are about equally loud, a little below what Windows alone would play.
 static SPECS: [ParamSpec; COUNT] = [
-    spec(ParamId::VoiceGain, "voiceGain", -60.0, 12.0, 0.0),
+    spec(ParamId::VoiceGain, "voiceGain", -60.0, 12.0, 6.0),
     spec(ParamId::GateOn, "gateOn", 0.0, 1.0, 1.0),
     spec(ParamId::GateAmount, "gateAmount", 0.0, 1.0, 0.3),
     spec(ParamId::VoiceLow, "voiceLow", -12.0, 12.0, 0.0),
@@ -66,14 +67,14 @@ static SPECS: [ParamSpec; COUNT] = [
     spec(ParamId::EchoFeedback, "echoFeedback", 0.0, 0.85, 0.2),
     spec(ParamId::ReverbMix, "reverbMix", 0.0, 1.0, 0.2),
     spec(ParamId::ReverbSize, "reverbSize", 0.0, 1.0, 0.35),
-    spec(ParamId::MusicGain, "musicGain", -60.0, 12.0, 0.0),
+    spec(ParamId::MusicGain, "musicGain", -60.0, 12.0, -8.0),
     spec(ParamId::MusicLow, "musicLow", -12.0, 12.0, 0.0),
     spec(ParamId::MusicMid, "musicMid", -12.0, 12.0, 0.0),
     spec(ParamId::MusicHigh, "musicHigh", -12.0, 12.0, 0.0),
     spec(ParamId::DuckOn, "duckOn", 0.0, 1.0, 0.0),
     spec(ParamId::DuckSensitivity, "duckSensitivity", 0.0, 1.0, 0.5),
     spec(ParamId::MusicPitch, "musicPitch", -6.0, 6.0, 0.0),
-    spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, -20.0),
+    spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, -6.0),
     spec(ParamId::AntiHowlOn, "antiHowlOn", 0.0, 1.0, 1.0),
 ];
 

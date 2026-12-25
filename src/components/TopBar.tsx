@@ -86,7 +86,7 @@ function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
         ? 'Cần cài VB-CABLE trước'
         : !ready
           ? 'Hãy chọn micro và loa'
-          : 'Sẵn sàng';
+          : 'Đang tắt, bấm để hát';
 
   return (
     <div className="flex w-48 shrink-0 flex-col gap-1">

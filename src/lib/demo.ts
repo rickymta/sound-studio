@@ -1,4 +1,4 @@
-import { clampParam, defaultParams } from './params';
+import { clampParam, defaultParams, PARAMS } from './params';
 import type {
   Api,
   AppState,
@@ -185,7 +185,7 @@ export function createDemo(): Api {
       await wait(state.running ? 400 : 60);
       const { masterGain, antiHowlOn } = state.params;
       if (state.outputId) masterByOutput.set(state.outputId, { masterGain, antiHowlOn });
-      const remembered = masterByOutput.get(outputId) ?? { masterGain: -20, antiHowlOn: 1 };
+      const remembered = masterByOutput.get(outputId) ?? { masterGain: PARAMS.masterGain.initial, antiHowlOn: 1 };
       set({ outputId, params: { ...state.params, ...remembered } });
       set({ notices: withNotice('bluetooth', output()?.kind === 'bluetooth') });
       set({ notices: withNotice('outputLost', false) });

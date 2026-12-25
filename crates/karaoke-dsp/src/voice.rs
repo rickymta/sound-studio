@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn nan_recovers() {
-        let p = Arc::new(ParamStore::new());
+        let p = Arc::new(crate::test_util::unity());
         p.set(ParamId::EchoMix, 0.5);
         p.set(ParamId::EchoFeedback, 0.85);
         p.set(ParamId::ReverbMix, 1.0);
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn huge_samples_do_not_linger() {
-        let p = Arc::new(ParamStore::new());
+        let p = Arc::new(crate::test_util::unity());
         p.set(ParamId::ReverbMix, 1.0);
         let mut mic = vec![0.0; 6 * 48_000];
         mic[100] = f32::MAX;
@@ -168,7 +168,7 @@ mod tests {
         let mic = sine(440.0, 0.1, 96_000);
         for id in PARAMS {
             let spec = specs()[id as usize];
-            let p = Arc::new(ParamStore::new());
+            let p = Arc::new(crate::test_util::unity());
             // To the feedback guard a lone sine is a howl.
             p.set(ParamId::AntiHowlOn, 0.0);
             // Audible effects, or their controls would have nothing to click with.
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn plain_voice_only_loses_the_rumble() {
-        let p = Arc::new(ParamStore::new());
+        let p = Arc::new(crate::test_util::unity());
         // To the feedback guard a lone sine is a howl, so it is off here.
         for id in [
             ParamId::CompOn,
@@ -226,7 +226,7 @@ mod tests {
         // costs, without the moments when Windows ran something else.
         let mut cost = vec![f64::MAX; BLOCKS];
         for _ in 0..10 {
-            let p = Arc::new(ParamStore::new());
+            let p = Arc::new(crate::test_util::unity());
             for s in specs() {
                 p.set(s.id, s.max);
             }
