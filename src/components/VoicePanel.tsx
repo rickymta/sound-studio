@@ -5,6 +5,7 @@ import { Group, Panel, Tone } from './Panel';
 import { Presets } from './Presets';
 
 export function VoicePanel({ className }: { className?: string }) {
+  const listening = useSession((s) => s.app!.mode === 'listen');
   const silent = useSession((s) => s.app!.running && !s.app!.voiceOn);
   // The notice about the lost microphone has the same button.
   const explained = useSession(
@@ -19,21 +20,26 @@ export function VoicePanel({ className }: { className?: string }) {
       gain="voiceGain"
       gainLabel="Âm lượng giọng"
       className={className}
+      dimmed={listening}
       aside={
-        silent && (
-          <div className="flex items-center gap-2 text-warn">
-            Giọng đang tắt
-            {!explained && (
-              <Button className="text-ink" onClick={() => void run((api) => api.enableVoice())}>
-                Bật lại giọng
-              </Button>
-            )}
-          </div>
+        listening ? (
+          <span className="text-muted">Micro tắt khi Nghe nhạc</span>
+        ) : (
+          silent && (
+            <div className="flex items-center gap-2 text-warn">
+              Giọng đang tắt
+              {!explained && (
+                <Button className="text-ink" onClick={() => void run((api) => api.enableVoice())}>
+                  Bật lại giọng
+                </Button>
+              )}
+            </div>
+          )
         )
       }
     >
       <div className="flex h-full flex-col gap-3">
-        <Presets />
+        <Presets kind="voice" />
         <div className="grid min-h-0 flex-1 grid-cols-2 gap-x-6">
           <div className="flex min-h-0 flex-col gap-2">
             <Group title="Lọc ồn" toggle="gateOn" hint="bớt ồn khi không hát">

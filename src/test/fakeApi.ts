@@ -42,21 +42,26 @@ export const presets: Preset[] = [
   {
     id: 'studio',
     name: 'Phòng thu',
+    kind: 'voice',
     builtin: true,
     params: { gateOn: 1, compOn: 1, gateAmount: 0.3, echoMix: 0.05, reverbMix: 0.18 },
   },
   {
     id: 'karaoke',
     name: 'Karaoke',
+    kind: 'voice',
     builtin: true,
     params: { gateOn: 1, compOn: 1, gateAmount: 0.3, echoMix: 0.35, reverbMix: 0.25 },
   },
-  { id: 'mine', name: 'Của tôi', builtin: false, params: { echoMix: 0.5 } },
+  { id: 'mine', name: 'Của tôi', kind: 'voice', builtin: false, params: { echoMix: 0.5 } },
+  { id: 'natural', name: 'Tự nhiên', kind: 'music', builtin: true, params: { musicBass: 2 } },
+  { id: 'bass', name: 'Trầm mạnh', kind: 'music', builtin: true, params: { musicBass: 7 } },
 ];
 
 export function makeState(patch: Partial<AppState> = {}): AppState {
   return {
     running: false,
+    mode: 'sing',
     voiceOn: true,
     micId: 'fifine',
     outputId: 'speakers',
@@ -64,6 +69,7 @@ export function makeState(patch: Partial<AppState> = {}): AppState {
     params: { ...defaultParams(), ...presets[0]!.params },
     presets,
     presetId: 'studio',
+    musicPresetId: 'natural',
     alwaysShared: false,
     latencyMs: null,
     cableInstalled: true,
@@ -86,6 +92,9 @@ export const fakeApi = {
   selectMic: ok(),
   selectOutput: ok(),
   setAlwaysShared: ok(),
+  setMode: ok(),
+  startsWithWindows: vi.fn(async () => false),
+  setStartsWithWindows: ok(),
   start: ok(),
   stop: ok(),
   enableVoice: ok(),

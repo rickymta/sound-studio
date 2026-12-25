@@ -21,3 +21,9 @@ Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnp
 | Ngân một nốt 5 giây | Không bị hạ nhầm | Chưa làm |
 | Thu âm, có đổi loa giữa chừng | Ba file khớp nhau, có khoảng lặng đúng chỗ | Chưa làm |
 | Hát thử bốn mẫu | Nghe vừa tai, đã chỉnh theo người dùng | Chưa làm |
+| Nghe nhạc: bật, tắt, so sánh Làm đẹp nhạc | Micro không mở (biểu tượng micro của Windows không hiện), nhạc không lách tách | Chưa làm |
+| Độ to khi Nghe nhạc so với FxSound | Không nhỏ hơn rõ rệt | Chưa làm |
+| Đổi Nghe nhạc ↔ Hát khi nhạc đang chạy | Ngắt dưới 1 giây, nhạc không át giọng | Chưa làm |
+| Đóng cửa sổ, mở lại từ khay, Thoát | Tiếng vẫn chạy; Thoát thì loa cũ trở lại | Chưa làm |
+| Bật Mở cùng Windows rồi khởi động lại | App chạy ẩn, tự Nghe nhạc, giữ được loa | Chưa làm |
+| Ngủ rồi thức khi Nghe nhạc | Tự bật lại trong 1 phút | Chưa làm |

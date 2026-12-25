@@ -34,6 +34,23 @@ impl Default for OutputSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// Only the music, without a microphone.
+    Listen,
+    #[default]
+    Sing,
+}
+
+/// How loud the music is. Kept for each mode: what is right for listening drowns a voice.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicLoudness {
+    pub gain: f32,
+    pub boost: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -41,7 +58,12 @@ pub struct Settings {
     pub mic_id: Option<String>,
     pub output_id: Option<String>,
     pub always_shared: bool,
+    pub mode: Mode,
     pub preset_id: Option<String>,
+    pub music_preset_id: Option<String>,
+    /// The music loudness of the mode that is not chosen now; that of the other is in `params`.
+    pub listening: MusicLoudness,
+    pub singing: MusicLoudness,
     pub params: Values,
     /// By device id.
     pub outputs: BTreeMap<String, OutputSettings>,
@@ -54,11 +76,29 @@ impl Default for Settings {
             mic_id: None,
             output_id: None,
             always_shared: false,
+            mode: Mode::default(),
             preset_id: None,
+            music_preset_id: Some("natural".into()),
+            listening: MusicLoudness {
+                gain: 0.0,
+                boost: 3.0,
+            },
+            singing: MusicLoudness {
+                gain: specs()[ParamId::MusicGain as usize].default,
+                boost: specs()[ParamId::MusicBoost as usize].default,
+            },
             params: Values::new(),
             outputs: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PresetKind {
+    #[default]
+    Voice,
+    Music,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,6 +106,8 @@ impl Default for Settings {
 pub struct Preset {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: PresetKind,
     #[serde(default)]
     pub builtin: bool,
     pub params: Values,
@@ -77,9 +119,9 @@ struct PresetFile {
     presets: Vec<Preset>,
 }
 
-/// Everything a preset holds. The voice volume is left out: it depends on the singer's distance
-/// to the microphone, not on the wanted sound.
-pub const PRESET_PARAMS: [ParamId; 12] = [
+/// Everything a voice preset holds. The voice volume is left out: it depends on the singer's
+/// distance to the microphone, not on the wanted sound.
+const VOICE_PARAMS: [ParamId; 12] = [
     ParamId::GateOn,
     ParamId::GateAmount,
     ParamId::CompOn,
@@ -94,17 +136,56 @@ pub const PRESET_PARAMS: [ParamId; 12] = [
     ParamId::ReverbSize,
 ];
 
+/// Everything a music preset holds: the character, not how loud it is.
+const MUSIC_PARAMS: [ParamId; 14] = [
+    ParamId::MusicClarity,
+    ParamId::MusicAmbience,
+    ParamId::MusicWidth,
+    ParamId::MusicBass,
+    ParamId::MusicEq1,
+    ParamId::MusicEq2,
+    ParamId::MusicEq3,
+    ParamId::MusicEq4,
+    ParamId::MusicEq5,
+    ParamId::MusicEq6,
+    ParamId::MusicEq7,
+    ParamId::MusicEq8,
+    ParamId::MusicEq9,
+    ParamId::MusicEq10,
+];
+
+fn params_of(kind: PresetKind) -> &'static [ParamId] {
+    match kind {
+        PresetKind::Voice => &VOICE_PARAMS,
+        PresetKind::Music => &MUSIC_PARAMS,
+    }
+}
+
 fn key(id: ParamId) -> String {
     specs()[id as usize].key.to_owned()
 }
 
 pub fn builtin_presets() -> Vec<Preset> {
-    // In the order of `PRESET_PARAMS`.
-    let preset = |id: &str, name: &str, values: [f32; 12]| Preset {
+    // In the order of `params_of`.
+    let make = |kind, id: &str, name: &str, values: &[f32]| Preset {
         id: id.to_owned(),
         name: name.to_owned(),
+        kind,
         builtin: true,
-        params: PRESET_PARAMS.into_iter().map(key).zip(values).collect(),
+        params: params_of(kind)
+            .iter()
+            .map(|&id| key(id))
+            .zip(values.iter().copied())
+            .collect(),
+    };
+    let preset = |id, name, values: [f32; 12]| make(PresetKind::Voice, id, name, &values);
+    let music = |id, name, effects: [f32; 4], bands: [f32; 10]| {
+        make(
+            PresetKind::Music,
+            id,
+            name,
+            &[&effects[..], &bands[..]].concat(),
+        )
     };
     vec![
         preset(
@@ -135,22 +216,48 @@ pub fn builtin_presets() -> Vec<Preset> {
                 1.0, 0.35, 1.0, 0.5, 0.0, 2.0, 3.0, 0.22, 380.0, 0.35, 0.38, 0.9,
             ],
         ),
+        // Clarity, ambience, width, bass; then the ten bands from low to high.
+        music("natural", "Tự nhiên", [3.0, 0.0, 2.0, 2.0], [0.0; 10]),
+        music(
+            "pop",
+            "Pop",
+            [4.0, 1.0, 4.0, 3.0],
+            [1.0, 2.0, 1.0, 0.0, -1.0, 0.0, 1.0, 2.0, 2.0, 1.0],
+        ),
+        music(
+            "bolero",
+            "Bolero",
+            [3.0, 3.0, 3.0, 1.0],
+            [0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0],
+        ),
+        music(
+            "bass",
+            "Trầm mạnh",
+            [2.0, 0.0, 3.0, 7.0],
+            [3.0, 3.0, 2.0, 0.0, -1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        ),
+        music(
+            "speech",
+            "Lời thoại",
+            [5.0, 0.0, 0.0, 0.0],
+            [-6.0, -4.0, -2.0, 0.0, 1.0, 2.0, 3.0, 2.0, 0.0, -1.0],
+        ),
     ]
 }
 
 /// The preset values as they are set now.
-pub fn capture(params: &ParamStore) -> Values {
-    PRESET_PARAMS
-        .into_iter()
-        .map(|id| (key(id), params.get(id)))
+pub fn capture(params: &ParamStore, kind: PresetKind) -> Values {
+    params_of(kind)
+        .iter()
+        .map(|&id| (key(id), params.get(id)))
         .collect()
 }
 
-/// Sets those of `values` that belong to a preset; anything else in a damaged file is ignored.
-pub fn apply(params: &ParamStore, values: &Values) {
-    for (key, &value) in values {
+/// Sets what belongs to a preset of this kind; anything else in a damaged file is ignored.
+pub fn apply(params: &ParamStore, preset: &Preset) {
+    for (key, &value) in &preset.params {
         if let Some(id) = by_key(key)
-            && PRESET_PARAMS.contains(&id)
+            && params_of(preset.kind).contains(&id)
         {
             params.set(id, value);
         }
@@ -345,16 +452,52 @@ mod tests {
     fn builtin_presets_are_within_limits() {
         for preset in builtin_presets() {
             let params = ParamStore::new();
-            apply(&params, &preset.params);
-            assert_eq!(capture(&params), preset.params, "{}", preset.name);
+            apply(&params, &preset);
+            let kept = capture(&params, preset.kind);
+            assert_eq!(kept, preset.params, "{}", preset.name);
         }
     }
 
     #[test]
     fn a_preset_cannot_change_the_volume() {
         let params = ParamStore::new();
-        let values = Values::from([("masterGain".into(), 6.0), ("nonsense".into(), 1.0)]);
-        apply(&params, &values);
+        for mut preset in builtin_presets() {
+            for key in [
+                "masterGain",
+                "musicGain",
+                "musicBoost",
+                "voiceGain",
+                "nonsense",
+            ] {
+                preset.params.insert(key.into(), 1.0);
+            }
+            apply(&params, &preset);
+        }
         assert_eq!(params.get(ParamId::MasterGain), -6.0);
+        assert_eq!(params.get(ParamId::MusicGain), -8.0);
+        assert_eq!(params.get(ParamId::MusicBoost), 0.0);
+        assert_eq!(params.get(ParamId::VoiceGain), 6.0);
+    }
+
+    #[test]
+    fn new_music_sounds_like_the_natural_preset() {
+        let natural = builtin_presets().into_iter().find(|p| p.id == "natural");
+        let fresh = capture(&ParamStore::new(), PresetKind::Music);
+        assert_eq!(natural.unwrap().params, fresh);
+    }
+
+    #[test]
+    fn files_from_before_listening_existed_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        let old = r#"{"version":1,"presetId":"karaoke","params":{"musicGain":-3,"musicLow":2}}"#;
+        fs::write(dir.path().join("settings.json"), old).unwrap();
+        let settings = store.load_settings();
+        assert_eq!(settings.mode, Mode::Sing);
+        assert_eq!(settings.params["musicGain"], -3.0);
+        assert_eq!(settings.music_preset_id.as_deref(), Some("natural"));
+        let old = r#"{"version":1,"presets":[{"id":"user-1","name":"A","params":{}}]}"#;
+        fs::write(dir.path().join("presets.json"), old).unwrap();
+        assert_eq!(store.load_presets()[0].kind, PresetKind::Voice);
     }
 }

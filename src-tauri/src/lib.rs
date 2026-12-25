@@ -1,5 +1,6 @@
 //! Tauri shell: passes commands to the session and its state back to the interface.
 
+mod background;
 mod session;
 mod store;
 mod system;
@@ -15,10 +16,12 @@ use karaoke_audio::engine::{Meters, play_test_sound};
 use karaoke_dsp::params::{ParamStore, by_key};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_autostart::ManagerExt;
 
+use background::WindowShown;
 use session::{AppState, Reply, Session, Take, describe};
-use store::{Preset, Store};
-use system::{RealAudio, RealRouting, SleepWatch, watch_sleep};
+use store::{Mode, Preset, PresetKind, Store};
+use system::{Power, RealAudio, RealRouting, SleepWatch, watch_sleep};
 
 const TICK: Duration = Duration::from_millis(50);
 const CABLE_PAGE: &str = "https://vb-audio.com/Cable/";
@@ -108,6 +111,11 @@ async fn set_always_shared(app: State<'_, App>, handle: AppHandle, on: bool) -> 
 }
 
 #[tauri::command]
+async fn set_mode(app: State<'_, App>, handle: AppHandle, mode: Mode) -> Reply {
+    with_session(app, handle, move |s| s.set_mode(mode)).await?
+}
+
+#[tauri::command]
 async fn start(app: State<'_, App>, handle: AppHandle) -> Reply {
     with_session(app, handle, Session::start).await?
 }
@@ -142,8 +150,13 @@ async fn apply_preset(app: State<'_, App>, handle: AppHandle, id: String) -> Rep
 }
 
 #[tauri::command]
-async fn save_preset(app: State<'_, App>, handle: AppHandle, name: String) -> Reply<Preset> {
-    with_session(app, handle, move |s| s.save_preset(&name)).await?
+async fn save_preset(
+    app: State<'_, App>,
+    handle: AppHandle,
+    name: String,
+    kind: PresetKind,
+) -> Reply<Preset> {
+    with_session(app, handle, move |s| s.save_preset(&name, kind)).await?
 }
 
 #[tauri::command]
@@ -184,6 +197,18 @@ async fn open_link(app: State<'_, App>, handle: AppHandle, target: String) -> Re
     }
 }
 
+#[tauri::command]
+fn starts_with_windows(handle: AppHandle) -> bool {
+    handle.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_starts_with_windows(handle: AppHandle, on: bool) -> Reply {
+    let entry = handle.autolaunch();
+    let done = if on { entry.enable() } else { entry.disable() };
+    done.map_err(|_| "Windows không cho đổi mục này.".to_owned())
+}
+
 /// The four levels the interface shows.
 #[derive(Clone, Serialize)]
 struct Levels {
@@ -210,7 +235,9 @@ fn keep_ticking(app: App, handle: AppHandle) {
             thread::sleep(TICK);
             let mut session = app.session();
             let meters = session.tick(Instant::now());
-            if let Some(meters) = meters {
+            if let Some(meters) = meters
+                && handle.state::<WindowShown>().get()
+            {
                 let _ = handle.emit("meters", Levels::from(meters));
             }
             app.tell(&handle, session);
@@ -237,22 +264,24 @@ fn recordings_dir() -> PathBuf {
         .join("KaraokeStudio")
 }
 
-fn focus_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
-
 pub fn run() {
     // Two copies would fight over the default speaker. This must come first, so that a second
     // one ends before it touches anything.
     let builder =
-        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            focus_main(app)
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !background::asked_for(args.into_iter()) {
+                background::show_window(app);
+            }
         }));
     builder
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("KaraokeStudio")
+                .arg(background::FLAG)
+                .build(),
+        )
+        .manage(WindowShown::default())
+        .on_window_event(background::hide_on_close)
         .setup(|app| {
             let session = Session::new(
                 Box::new(RealAudio),
@@ -271,11 +300,20 @@ pub fn run() {
             let for_devices = shared.clone();
             let devices = watch_devices(Box::new(move || for_devices.session().refresh_devices()));
             let for_sleep = shared.clone();
-            let sleep = watch_sleep(Box::new(move || for_sleep.session().stop()));
+            let sleep = watch_sleep(Box::new(move |power| match power {
+                Power::Sleeps => for_sleep.session().on_sleep(),
+                Power::Woke => for_sleep.session().on_wake(Instant::now()),
+            }));
             app.manage(Watches {
                 _devices: devices.ok(),
                 _sleep: sleep,
             });
+            background::add_tray_icon(app.handle())?;
+            if background::asked_for(std::env::args()) {
+                shared.session().listen_when_ready(Instant::now());
+            } else {
+                background::show_window(app.handle());
+            }
             keep_ticking(shared, app.handle().clone());
             Ok(())
         })
@@ -285,6 +323,9 @@ pub fn run() {
             select_mic,
             select_output,
             set_always_shared,
+            set_mode,
+            starts_with_windows,
+            set_starts_with_windows,
             start,
             stop,
             enable_voice,

@@ -21,6 +21,10 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
     tone: 'danger',
     text: 'Tiếng đã tắt vì phần giúp trả lại loa khi có sự cố không chạy được. Hãy bấm Bật tiếng; nếu vẫn bị, cài lại KaraokeStudio.',
   },
+  listenFailed: {
+    tone: 'danger',
+    text: 'Chưa tự bật được Nghe nhạc vì loa chưa sẵn sàng. Hãy kiểm tra loa rồi bấm Bật tiếng.',
+  },
   micLost: {
     tone: 'danger',
     text: 'Micro đã bị rút. Nhạc vẫn chạy; cắm lại micro rồi bật giọng.',
@@ -68,7 +72,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   fxsoundRunning: {
     tone: 'info',
-    text: 'FxSound đang chạy và có thể giành lại loa. Nên tắt FxSound khi hát, rồi chỉnh nhạc ở khung Nhạc.',
+    text: 'FxSound đang chạy và có thể giành lại loa. Hãy thoát FxSound; khung Nhạc đã có các hiệu ứng tương tự.',
   },
   sharedFallback: {
     tone: 'info',

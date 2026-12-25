@@ -40,7 +40,7 @@ export function Fader({ param, label, caption, vertical = false }: FaderProps) {
 
   return vertical ? (
     <div className="flex h-full flex-col items-center gap-1">
-      <span className="text-xs text-muted">{caption}</span>
+      <span className="text-xs whitespace-nowrap text-muted">{caption}</span>
       <div className="relative min-h-14 w-[30px] flex-1">{input}</div>
       {number}
     </div>

@@ -517,6 +517,7 @@ mod tests {
             ParamId::MusicGain,
             ParamId::MasterGain,
             ParamId::AntiHowlOn,
+            ParamId::MusicFxOn,
         ] {
             params.set(id, 0.0);
         }

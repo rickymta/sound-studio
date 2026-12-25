@@ -1,7 +1,7 @@
 import type { ParamKey, Params } from './types';
 
-/** How a value is shown: position 0–100, signed tone step, percent, or seconds. */
-type Unit = 'level' | 'signed' | 'percent' | 'seconds' | 'switch';
+/** How a value is shown: position 0–100, signed tone step, percent, seconds, or 0–10. */
+type Unit = 'level' | 'signed' | 'percent' | 'seconds' | 'steps' | 'switch';
 
 interface ParamInfo {
   min: number;
@@ -20,6 +20,15 @@ const level = (max: number, initial: number): ParamInfo => ({
   unit: 'level',
 });
 const tone: ParamInfo = { min: -12, max: 12, initial: 0, step: 0.5, unit: 'signed' };
+/** One of the ten bands; there is no room for half steps. */
+const band: ParamInfo = { ...tone, step: 1 };
+const effect = (initial: number): ParamInfo => ({
+  min: 0,
+  max: 10,
+  initial,
+  step: 0.5,
+  unit: 'steps',
+});
 const toggle = (initial: number): ParamInfo => ({
   min: 0,
   max: 1,
@@ -50,9 +59,23 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   reverbMix: percent(0.2),
   reverbSize: percent(0.35),
   musicGain: level(12, -8),
-  musicLow: tone,
-  musicMid: tone,
-  musicHigh: tone,
+  musicFxOn: toggle(1),
+  musicClarity: effect(3),
+  musicAmbience: effect(0),
+  musicWidth: effect(2),
+  musicBass: effect(2),
+  musicBoost: effect(0),
+  musicLevelOn: toggle(0),
+  musicEq1: band,
+  musicEq2: band,
+  musicEq3: band,
+  musicEq4: band,
+  musicEq5: band,
+  musicEq6: band,
+  musicEq7: band,
+  musicEq8: band,
+  musicEq9: band,
+  musicEq10: band,
   duckOn: toggle(0),
   duckSensitivity: percent(0.5),
   musicPitch: { min: -6, max: 6, initial: 0, step: 1, unit: 'signed' },
@@ -90,6 +113,8 @@ export function dialText(key: ParamKey, value: number): string {
       return `${Math.round(value * 100)}%`;
     case 'seconds':
       return `${decimal(value / 1000, 2)} giây`;
+    case 'steps':
+      return decimal(value, 1);
     case 'switch':
       return value >= 0.5 ? 'bật' : 'tắt';
   }

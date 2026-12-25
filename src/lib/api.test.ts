@@ -28,13 +28,16 @@ test('each function calls its own command with the agreed arguments', async () =
   await api.selectMic('m');
   await api.selectOutput('o');
   await api.setAlwaysShared(true);
+  await api.setMode('listen');
+  await api.startsWithWindows();
+  await api.setStartsWithWindows(true);
   await api.start();
   await api.stop();
   await api.enableVoice();
   await api.testOutput('o');
   await api.reclaimDefault();
   await api.applyPreset('p');
-  await api.savePreset('Tên');
+  await api.savePreset('Tên', 'music');
   await api.renamePreset('p', 'Tên');
   await api.deletePreset('p');
   await api.openLink('cable');
@@ -46,13 +49,16 @@ test('each function calls its own command with the agreed arguments', async () =
     ['select_mic', { id: 'm' }],
     ['select_output', { id: 'o' }],
     ['set_always_shared', { on: true }],
+    ['set_mode', { mode: 'listen' }],
+    ['starts_with_windows', {}],
+    ['set_starts_with_windows', { on: true }],
     ['start', {}],
     ['stop', {}],
     ['enable_voice', {}],
     ['test_output', { id: 'o' }],
     ['reclaim_default', {}],
     ['apply_preset', { id: 'p' }],
-    ['save_preset', { name: 'Tên' }],
+    ['save_preset', { name: 'Tên', kind: 'music' }],
     ['rename_preset', { id: 'p', name: 'Tên' }],
     ['delete_preset', { id: 'p' }],
     ['open_link', { target: 'cable' }],

@@ -18,7 +18,7 @@ test('opens silent, with this computer’s microphone and no FxSound as output',
   expect(s.running).toBe(false);
   expect(s.devices.find((d) => d.id === s.micId)?.name).toContain('fifine');
   expect(s.outputId).toBeNull();
-  expect(s.presets.filter((p) => p.builtin).map((p) => p.name)).toEqual([
+  expect(s.presets.filter((p) => p.kind === 'voice').map((p) => p.name)).toEqual([
     'Phòng thu',
     'Karaoke',
     'Ballad',
@@ -55,12 +55,12 @@ test('each output remembers its own master level', async () => {
 test('a taken or empty preset name is refused in Vietnamese', async () => {
   const api = createDemo();
   const refused = async (name: string) => {
-    const p = api.savePreset(name).catch((e: unknown) => e);
+    const p = api.savePreset(name, 'voice').catch((e: unknown) => e);
     return settle(p);
   };
   expect(await refused(' ')).toBe('Hãy đặt tên cho mẫu.');
   expect(await refused('karaoke')).toBe('Đã có mẫu tên này.');
-  const saved = await settle(api.savePreset('Của tôi'));
+  const saved = await settle(api.savePreset('Của tôi', 'voice'));
   expect((await settle(api.getState())).presetId).toBe(saved.id);
 });
 
@@ -86,4 +86,29 @@ test('turning sound off ends the recording and keeps its result', async () => {
   const { recording } = await settle(api.getState());
   expect(recording.startedAt).toBeNull();
   expect(recording.last?.seconds).toBeGreaterThan(4);
+});
+
+test('listening needs no microphone and has its own music volume', async () => {
+  const api = createDemo();
+  await settle(api.selectOutput('speakers-hd'));
+  await settle(api.setMode('listen'));
+  await settle(api.start());
+  const s = await settle(api.getState());
+  expect(s).toMatchObject({ running: true, voiceOn: false, latencyMs: null });
+  expect(s.params).toMatchObject({ musicGain: 0, musicBoost: 3 });
+  await settle(api.setMode('sing'));
+  expect((await settle(api.getState())).params.musicGain).toBe(-8);
+});
+
+test('the demo has the presets of the Rust source', async () => {
+  const { default: rust } = await import('../../src-tauri/src/store.rs?raw');
+  const s = await settle(createDemo().getState());
+  const music = s.presets.filter((p) => p.kind === 'music');
+  expect(music).toHaveLength(5);
+  const flat = rust.replace(/\[0\.0; 10\]/, `[${Array(10).fill('0.0').join(', ')}]`);
+  for (const p of music) {
+    const found = new RegExp(`music\\(\\s*"${p.id}",\\s*"([^"]+)",([^)]*)\\)`).exec(flat)!;
+    expect(found[1]).toBe(p.name);
+    expect(found[2]!.match(/-?[\d.]+/g)!.map(Number)).toEqual(Object.values(p.params));
+  }
 });

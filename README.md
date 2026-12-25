@@ -1,6 +1,6 @@
 # KaraokeStudio
 
-Hát karaoke trên Windows với nhạc từ bất kỳ app nào: YouTube, Spotify, trình phát video. App thu micro, thêm echo, vang, chỉnh âm sắc, trộn với nhạc rồi phát ra loa bạn chọn.
+Hát karaoke trên Windows với nhạc từ bất kỳ app nào: YouTube, Spotify, trình phát video. App thu micro, thêm echo, vang, chỉnh âm sắc, trộn với nhạc rồi phát ra loa bạn chọn. Khi không hát, chế độ Nghe nhạc làm đẹp mọi tiếng của máy mà không mở micro.
 
 - Hướng dẫn sử dụng: [docs/huong-dan.md](docs/huong-dan.md)
 - Độ trễ đã đo: [docs/latency.md](docs/latency.md)

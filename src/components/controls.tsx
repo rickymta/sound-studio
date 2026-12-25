@@ -36,6 +36,8 @@ export function Switch(props: { label: string; on: boolean; onChange(on: boolean
 
 interface SelectProps {
   label: string;
+  /** For screen readers, where the short label alone could mean something else. */
+  fullLabel?: string;
   value: string | null;
   /** Shown while nothing valid is chosen. */
   placeholder: string;
@@ -46,7 +48,7 @@ interface SelectProps {
 
 /** Keeps showing the new choice while the back end is still switching to it. */
 export function Select(props: SelectProps) {
-  const { label, value, placeholder, onChoose, children, className = '' } = props;
+  const { label, fullLabel, value, placeholder, onChoose, children, className = '' } = props;
   const id = useId();
   const [pending, setPending] = useState<string | null>(null);
 
@@ -63,6 +65,7 @@ export function Select(props: SelectProps) {
       </label>
       <select
         id={id}
+        aria-label={fullLabel}
         value={pending ?? value ?? ''}
         aria-busy={pending !== null}
         onChange={(e) => void choose(e.target.value)}

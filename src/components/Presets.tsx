@@ -1,13 +1,17 @@
 import { Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { differsFrom } from '@/lib/params';
-import type { Api } from '@/lib/types';
+import type { Api, PresetKind } from '@/lib/types';
 import { useSession } from '@/stores/session';
 import { Button, Select } from './controls';
 
-export function Presets() {
-  const presets = useSession((s) => s.app!.presets);
-  const presetId = useSession((s) => s.app!.presetId);
+export function Presets({ kind }: { kind: PresetKind }) {
+  const all = useSession((s) => s.app!.presets);
+  const presets = all.filter((p) => p.kind === kind);
+  const isMusic = kind === 'music';
+  const presetId = useSession((s) => (isMusic ? s.app!.musicPresetId : s.app!.presetId));
+  /** Tells the two lists apart for screen readers; on screen the panel does that. */
+  const what = isMusic ? 'mẫu nhạc' : 'mẫu';
   const current = presets.find((p) => p.id === presetId);
   const changed = useSession((s) => !!current && differsFrom(current.params, s.app!.params));
   const run = useSession((s) => s.run);
@@ -26,7 +30,7 @@ export function Presets() {
     return (
       <NameForm
         initial=""
-        submit={(name) => run((api) => api.savePreset(name), { settle: true, quiet: true })}
+        submit={(name) => run((api) => api.savePreset(name, kind), { settle: true, quiet: true })}
         close={close}
       />
     );
@@ -61,10 +65,11 @@ export function Presets() {
     <div className="flex min-h-8 items-center gap-2">
       <Select
         label="Mẫu"
+        fullLabel={isMusic ? 'Mẫu nhạc' : undefined}
         value={current?.id ?? null}
         placeholder="Chưa chọn mẫu"
         onChoose={apply}
-        className="w-52 shrink-0"
+        className="w-52 min-w-24 shrink"
       >
         <optgroup label="Có sẵn">{presets.filter((p) => p.builtin).map(option)}</optgroup>
         {own.length > 0 && <optgroup label="Của bạn">{own.map(option)}</optgroup>}
@@ -73,13 +78,18 @@ export function Presets() {
         <>
           <Button
             tone="quiet"
-            aria-label="Đổi tên mẫu"
+            aria-label={`Đổi tên ${what}`}
             title="Đổi tên"
             onClick={() => setOpen('rename')}
           >
             <Pencil size={15} />
           </Button>
-          <Button tone="quiet" aria-label="Xoá mẫu" title="Xoá" onClick={() => setOpen('delete')}>
+          <Button
+            tone="quiet"
+            aria-label={`Xoá ${what}`}
+            title="Xoá"
+            onClick={() => setOpen('delete')}
+          >
             <Trash2 size={15} />
           </Button>
         </>
@@ -89,7 +99,7 @@ export function Presets() {
           <span className="whitespace-nowrap text-(--tint)">(đã chỉnh)</span>
           <Button
             tone="quiet"
-            aria-label="Về mẫu gốc"
+            aria-label={`Về ${what} gốc`}
             title="Về mẫu gốc"
             onClick={() => void apply(current!.id)}
           >
@@ -97,7 +107,7 @@ export function Presets() {
           </Button>
         </>
       )}
-      <Button className="ml-auto" onClick={() => setOpen('save')}>
+      <Button className="ml-auto" aria-label={`Lưu ${what}`} onClick={() => setOpen('save')}>
         Lưu mẫu
       </Button>
     </div>

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::guard;
 use crate::state::{self, Loaded, SavedRoute};
 use crate::{Endpoints, RouteError, RouteRole};
 
@@ -24,6 +25,11 @@ impl<E: Endpoints> Router<E> {
             endpoints: e,
             state_file,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_file(&self) -> &std::path::Path {
+        &self.state_file
     }
 
     /// Saves the current speakers, then makes `cable` the default one.
@@ -49,8 +55,16 @@ impl<E: Endpoints> Router<E> {
         } else {
             fallback.to_owned()
         };
+        let holder = guard::this_process();
         let (fresh, route) = match state::load(&self.state_file)? {
-            Loaded::Valid(old) if old.cable == cable => (false, SavedRoute { fallback, ..old }),
+            Loaded::Valid(old) if old.cable == cable => (
+                false,
+                SavedRoute {
+                    fallback,
+                    holder,
+                    ..old
+                },
+            ),
             // VB-CABLE was reinstalled, so the saved level belongs to a device that is gone.
             Loaded::Valid(old) => (
                 false,
@@ -59,6 +73,7 @@ impl<E: Endpoints> Router<E> {
                     cable_scalar,
                     cable_mute,
                     fallback,
+                    holder,
                     ..old
                 },
             ),
@@ -76,6 +91,7 @@ impl<E: Endpoints> Router<E> {
                     cable_scalar,
                     cable_mute,
                     fallback: fallback.clone(),
+                    holder,
                 };
                 (true, route)
             }
@@ -112,6 +128,14 @@ impl<E: Endpoints> Router<E> {
         };
         std::fs::remove_file(&self.state_file)?;
         Ok(restored)
+    }
+
+    /// Whether the process that took the speaker is still running.
+    pub fn is_held(&self) -> bool {
+        matches!(
+            state::load(&self.state_file),
+            Ok(Loaded::Valid(SavedRoute { holder: Some(holder), .. })) if guard::is_running(holder)
+        )
     }
 
     /// Whether both roles still play into the cable this app switched to.

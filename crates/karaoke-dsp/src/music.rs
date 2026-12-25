@@ -272,4 +272,19 @@ mod tests {
         assert!(out.iter().all(|v| v.is_finite()));
         assert!((rms_db(&out[48_000..]) - rms_db(&expected[48_000..])).abs() < 0.1);
     }
+
+    #[test]
+    #[ignore = "timing; run with --release -- --ignored --nocapture"]
+    fn share_of_real_time() {
+        let p = Arc::new(crate::test_util::unity());
+        for id in EFFECTS {
+            p.set(id, 5.0);
+        }
+        let x = Noise::new(1).block(2 * 10 * 48_000, -15.0);
+        let start = std::time::Instant::now();
+        run(&mut MusicChain::new(p), &x);
+        let share = start.elapsed().as_secs_f64() / 10.0;
+        println!("{:.2} % of one core", share * 100.0);
+        assert!(share < 0.05);
+    }
 }

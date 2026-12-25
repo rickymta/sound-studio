@@ -6,9 +6,12 @@ import type {
   DeviceKind,
   Direction,
   Meters,
+  Mode,
   Notice,
+  ParamKey,
   Params,
   Preset,
+  PresetKind,
 } from './types';
 
 const device = (
@@ -64,6 +67,7 @@ const PRESET_KEYS = [
 const builtin = (id: string, name: string, ...values: number[]): Preset => ({
   id,
   name,
+  kind: 'voice',
   builtin: true,
   params: {
     gateOn: 1,
@@ -72,11 +76,41 @@ const builtin = (id: string, name: string, ...values: number[]): Preset => ({
   },
 });
 
+const MUSIC_KEYS: ParamKey[] = [
+  'musicClarity',
+  'musicAmbience',
+  'musicWidth',
+  'musicBass',
+  'musicEq1',
+  'musicEq2',
+  'musicEq3',
+  'musicEq4',
+  'musicEq5',
+  'musicEq6',
+  'musicEq7',
+  'musicEq8',
+  'musicEq9',
+  'musicEq10',
+];
+
+const music = (id: string, name: string, ...values: number[]): Preset => ({
+  id,
+  name,
+  kind: 'music',
+  builtin: true,
+  params: Object.fromEntries(MUSIC_KEYS.map((key, i) => [key, values[i] ?? 0])),
+});
+
 const PRESETS: Preset[] = [
   builtin('studio', 'Phòng thu', 0.3, 0.4, 0, 1, 2, 0.05, 250, 0.2, 0.18, 0.3),
   builtin('karaoke', 'Karaoke', 0.3, 0.5, 1, 1, 2, 0.35, 320, 0.45, 0.25, 0.45),
   builtin('ballad', 'Ballad', 0.25, 0.4, 1, 0, 2, 0.15, 420, 0.3, 0.4, 0.75),
   builtin('stage', 'Sân khấu', 0.35, 0.5, 0, 2, 3, 0.22, 380, 0.35, 0.38, 0.9),
+  music('natural', 'Tự nhiên', 3, 0, 2, 2),
+  music('pop', 'Pop', 4, 1, 4, 3, 1, 2, 1, 0, -1, 0, 1, 2, 2, 1),
+  music('bolero', 'Bolero', 3, 3, 3, 1, 0, 1, 2, 1, 0, 1, 1, 0, 1, 0),
+  music('bass', 'Trầm mạnh', 2, 0, 3, 7, 3, 3, 2, 0, -1, 0, 0, 1, 1, 0),
+  music('speech', 'Lời thoại', 5, 0, 0, 0, -6, -4, -2, 0, 1, 2, 3, 2, 0, -1),
 ];
 
 const toLinear = (db: number) => 10 ** (db / 20);
@@ -88,9 +122,15 @@ export function createDemo(): Api {
   const masterByOutput = new Map<string, Pick<Params, 'masterGain' | 'antiHowlOn'>>();
   let meterTimer: ReturnType<typeof setInterval> | undefined;
   let nextId = 1;
+  let withWindows = false;
+  const loudness: Record<Mode, Pick<Params, 'musicGain' | 'musicBoost'>> = {
+    listen: { musicGain: 0, musicBoost: 3 },
+    sing: { musicGain: -8, musicBoost: 0 },
+  };
 
   let state: AppState = {
     running: false,
+    mode: 'sing',
     voiceOn: true,
     micId: 'fifine',
     // The Windows default is FxSound, which is not allowed, so nothing is suggested.
@@ -99,6 +139,7 @@ export function createDemo(): Api {
     params: { ...defaultParams(), ...PRESETS[0]!.params },
     presets: PRESETS,
     presetId: 'studio',
+    musicPresetId: 'natural',
     alwaysShared: false,
     latencyMs: null,
     cableInstalled: true,
@@ -110,7 +151,7 @@ export function createDemo(): Api {
 
   function estimate(): number | null {
     const out = output();
-    if (!state.running || !out) return null;
+    if (!state.running || !out || state.mode === 'listen') return null;
     if (out.kind === 'bluetooth') return 180;
     const shared = state.alwaysShared || out.sharedMinMs <= 5;
     return 9 + 2 * (shared ? out.sharedMinMs : out.exclusiveMinMs);
@@ -140,7 +181,11 @@ export function createDemo(): Api {
   function halt(notices = state.notices) {
     clearInterval(meterTimer);
     finishRecording();
-    set({ running: false, voiceOn: true, notices: notices.filter((n) => n !== 'micLost') });
+    set({
+      running: false,
+      voiceOn: state.mode === 'sing',
+      notices: notices.filter((n) => n !== 'micLost'),
+    });
   }
 
   function finishRecording() {
@@ -159,10 +204,11 @@ export function createDemo(): Api {
   /** Rejects with a sentence, the way the Rust commands do. */
   const refuse = (sentence: string): Promise<never> => Promise.reject(sentence);
 
-  function nameProblem(name: string, ownId?: string): string | null {
+  function nameProblem(name: string, kind: PresetKind, ownId?: string): string | null {
     if (!name.trim()) return 'Hãy đặt tên cho mẫu.';
     const taken = state.presets.some(
-      (p) => p.id !== ownId && p.name.toLowerCase() === name.trim().toLowerCase(),
+      (p) =>
+        p.kind === kind && p.id !== ownId && p.name.toLowerCase() === name.trim().toLowerCase(),
     );
     return taken ? 'Đã có mẫu tên này.' : null;
   }
@@ -185,7 +231,10 @@ export function createDemo(): Api {
       await wait(state.running ? 400 : 60);
       const { masterGain, antiHowlOn } = state.params;
       if (state.outputId) masterByOutput.set(state.outputId, { masterGain, antiHowlOn });
-      const remembered = masterByOutput.get(outputId) ?? { masterGain: PARAMS.masterGain.initial, antiHowlOn: 1 };
+      const remembered = masterByOutput.get(outputId) ?? {
+        masterGain: PARAMS.masterGain.initial,
+        antiHowlOn: 1,
+      };
       set({ outputId, params: { ...state.params, ...remembered } });
       set({ notices: withNotice('bluetooth', output()?.kind === 'bluetooth') });
       set({ notices: withNotice('outputLost', false) });
@@ -194,12 +243,32 @@ export function createDemo(): Api {
       await wait();
       set({ alwaysShared });
     },
+    async setMode(mode) {
+      await wait(state.running ? 300 : 60);
+      if (mode === state.mode) return;
+      const { musicGain, musicBoost } = state.params;
+      loudness[state.mode] = { musicGain, musicBoost };
+      const params = { ...state.params, ...loudness[mode] };
+      set({ mode, params, voiceOn: mode === 'sing' });
+    },
+    async startsWithWindows() {
+      return withWindows;
+    },
+    async setStartsWithWindows(on) {
+      await wait();
+      withWindows = on;
+    },
     async start() {
       await wait(500);
-      if (!output() || !state.micId) return refuse('Hãy chọn micro và loa.');
+      if (!output() || (state.mode === 'sing' && !state.micId))
+        return refuse('Hãy chọn micro và loa.');
       clearInterval(meterTimer);
       meterTimer = setInterval(sendMeters, 50);
-      set({ running: true, voiceOn: true, notices: withNotice('outputLost', false) });
+      set({
+        running: true,
+        voiceOn: state.mode === 'sing',
+        notices: withNotice('outputLost', false),
+      });
     },
     async stop() {
       await wait(150);
@@ -218,32 +287,42 @@ export function createDemo(): Api {
       await wait();
       const preset = state.presets.find((p) => p.id === id);
       if (!preset) return refuse('Không tìm thấy mẫu này.');
-      set({ presetId: id, params: { ...state.params, ...preset.params } });
+      const current = preset.kind === 'music' ? { musicPresetId: id } : { presetId: id };
+      set({ ...current, params: { ...state.params, ...preset.params } });
     },
-    async savePreset(name) {
+    async savePreset(name, kind) {
       await wait();
-      const problem = nameProblem(name);
+      const problem = nameProblem(name, kind);
       if (problem) return refuse(problem);
-      const keys = ['gateOn', 'compOn', ...PRESET_KEYS] as const;
+      const keys =
+        kind === 'music' ? MUSIC_KEYS : (['gateOn', 'compOn', ...PRESET_KEYS] as ParamKey[]);
       const preset: Preset = {
         id: `user-${nextId++}`,
         name: name.trim(),
+        kind,
         builtin: false,
         params: Object.fromEntries(keys.map((k) => [k, state.params[k]])),
       };
-      set({ presets: [...state.presets, preset], presetId: preset.id });
+      const current = kind === 'music' ? { musicPresetId: preset.id } : { presetId: preset.id };
+      set({ presets: [...state.presets, preset], ...current });
       return preset;
     },
     async renamePreset(id, name) {
       await wait();
-      const problem = nameProblem(name, id);
+      const kind = state.presets.find((p) => p.id === id)?.kind ?? 'voice';
+      const problem = nameProblem(name, kind, id);
       if (problem) return refuse(problem);
       const renamed = state.presets.map((p) => (p.id === id ? { ...p, name: name.trim() } : p));
       set({ presets: renamed });
     },
     async deletePreset(id) {
       await wait();
-      set({ presets: state.presets.filter((p) => p.id !== id), presetId: null });
+      const left = (current: string | null) => (current === id ? null : current);
+      set({
+        presets: state.presets.filter((p) => p.id !== id),
+        presetId: left(state.presetId),
+        musicPresetId: left(state.musicPresetId),
+      });
     },
     async openLink(target) {
       if (target === 'cable') window.open('https://vb-audio.com/Cable/', '_blank', 'noopener');

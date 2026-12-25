@@ -46,7 +46,15 @@ impl Audio for FakeAudio {
         if world.fail_start {
             return Err(AudioError::InUse);
         }
-        world.log.push(format!("start {}", config.output_id));
+        let mic = if config.mic_id.is_some() {
+            ""
+        } else {
+            " without mic"
+        };
+        let shared = if config.always_shared { " shared" } else { "" };
+        world
+            .log
+            .push(format!("start {}{mic}{shared}", config.output_id));
         world.params = Some(params);
         drop(world);
         Ok(Box::new(FakeSound(self.0.clone())))
@@ -65,13 +73,14 @@ impl Sound for FakeSound {
         let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
         world.log.push(format!("close at {gain}"));
     }
-    fn open_output(&mut self, id: &str, _: bool) -> Result<(), AudioError> {
+    fn open_output(&mut self, id: &str, shared: bool) -> Result<(), AudioError> {
         let mut world = self.0.lock().unwrap();
         if world.fail_output {
             return Err(AudioError::DeviceGone);
         }
         let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
-        world.log.push(format!("open {id} at {gain}"));
+        let shared = if shared { " shared" } else { "" };
+        world.log.push(format!("open {id} at {gain}{shared}"));
         Ok(())
     }
     fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError> {
@@ -80,6 +89,9 @@ impl Sound for FakeSound {
         }
         say(&self.0, format!("mic {id}"));
         Ok(())
+    }
+    fn close_mic(&mut self) {
+        say(&self.0, "mic off");
     }
     fn poll(&mut self) -> Vec<EngineEvent> {
         std::mem::take(&mut self.0.lock().unwrap().events)
@@ -576,14 +588,23 @@ fn presets() {
     params.set(ParamId::EchoMix, 0.6);
 
     assert_eq!(
-        rig.session.save_preset("  ").unwrap_err(),
+        rig.session
+            .save_preset("  ", PresetKind::Voice)
+            .unwrap_err(),
         "Hãy đặt tên cho mẫu."
     );
-    assert!(rig.session.save_preset("KARAOKE").is_err());
-    let mine = rig.session.save_preset(" Của tôi ").unwrap();
+    assert!(
+        rig.session
+            .save_preset("KARAOKE", PresetKind::Voice)
+            .is_err()
+    );
+    let mine = rig
+        .session
+        .save_preset(" Của tôi ", PresetKind::Voice)
+        .unwrap();
     assert_eq!(mine.name, "Của tôi");
     assert_eq!(rig.session.state().preset_id, Some(mine.id.clone()));
-    let second = rig.session.save_preset("Khác").unwrap();
+    let second = rig.session.save_preset("Khác", PresetKind::Voice).unwrap();
     assert_ne!(second.id, mine.id);
     assert!(rig.session.rename_preset(&second.id, "của TÔI").is_err());
     rig.session.rename_preset(&second.id, "khác").unwrap();
@@ -624,6 +645,9 @@ fn json_matches_the_interface() {
     rig.session.start().unwrap();
     let json = serde_json::to_value(rig.session.state()).unwrap();
     assert_eq!(json["voiceOn"], true);
+    assert_eq!(json["mode"], "sing");
+    assert_eq!(json["musicPresetId"], "natural");
+    assert_eq!(json["presets"][4]["kind"], "music");
     assert_eq!(json["micId"], "mic");
     assert!((json["latencyMs"].as_f64().unwrap() - 20.8).abs() < 1e-3);
     assert_eq!(json["devices"][2]["kind"], "cableOutput");
@@ -641,4 +665,183 @@ fn json_matches_the_interface() {
         serde_json::to_value(names).unwrap(),
         serde_json::json!(["fxsoundRunning", "deckstudioMic", "noMusic"])
     );
+}
+
+#[test]
+fn listening_leaves_the_microphone_closed() {
+    let mut rig = rig();
+    rig.session.set_mode(Mode::Listen).unwrap();
+    rig.session.start().unwrap();
+    assert_eq!(
+        rig.log(),
+        ["start speakers without mic shared", "take speakers", "play"]
+    );
+    assert!(!rig.session.state().voice_on);
+    // Another microphone is only remembered.
+    rig.session.select_mic("mic2").unwrap();
+    assert!(rig.session.enable_voice().is_err());
+    rig.session.set_always_shared(true).unwrap();
+    rig.session.set_always_shared(false).unwrap();
+    assert!(rig.log().is_empty());
+    // Silence is normal then, and so is a slow output.
+    let now = Instant::now();
+    rig.session.tick(now);
+    rig.session.tick(now + Duration::from_secs(60));
+    assert!(rig.session.state().notices.is_empty());
+}
+
+#[test]
+fn listening_works_without_any_microphone() {
+    let none = devices()
+        .into_iter()
+        .filter(|d| !d.id.starts_with("mic"))
+        .collect();
+    let mut rig = rig_with(none, tempfile::tempdir().unwrap());
+    rig.session.select_output("speakers").unwrap();
+    assert!(rig.session.start().is_err());
+    rig.session.set_mode(Mode::Listen).unwrap();
+    rig.session.start().unwrap();
+    assert!(rig.session.set_mode(Mode::Sing).is_err());
+    let state = rig.session.state();
+    assert!(state.running && state.mode == Mode::Listen);
+}
+
+#[test]
+fn the_mode_can_change_while_sound_is_on() {
+    let mut rig = rig();
+    rig.session.start().unwrap();
+    rig.log();
+    rig.session.set_mode(Mode::Listen).unwrap();
+    assert_eq!(
+        rig.log(),
+        [
+            "mic off",
+            "close at -6",
+            "open speakers at -6 shared",
+            "fallback speakers"
+        ]
+    );
+    rig.world.lock().unwrap().fail_mic = true;
+    assert!(rig.session.set_mode(Mode::Sing).is_err());
+    let state = rig.session.state();
+    assert!(state.running && state.mode == Mode::Listen && !state.voice_on);
+    rig.world.lock().unwrap().fail_mic = false;
+    rig.session.set_mode(Mode::Sing).unwrap();
+    assert_eq!(
+        rig.log(),
+        [
+            "mic mic",
+            "close at -6",
+            "open speakers at -6",
+            "fallback speakers"
+        ]
+    );
+    assert!(rig.session.state().voice_on);
+    // With a shared output anyway there is no gap.
+    rig.session.set_always_shared(true).unwrap();
+    rig.log();
+    rig.session.set_mode(Mode::Listen).unwrap();
+    assert_eq!(rig.log(), ["mic off"]);
+}
+
+#[test]
+fn each_mode_remembers_how_loud_the_music_is() {
+    let mut rig = rig();
+    let loudness = |rig: &Rig| {
+        let p = rig.session.params();
+        (p.get(ParamId::MusicGain), p.get(ParamId::MusicBoost))
+    };
+    rig.session.params().set(ParamId::MusicGain, -10.0);
+    rig.session.set_mode(Mode::Listen).unwrap();
+    assert_eq!(loudness(&rig), (0.0, 3.0));
+    rig.session.params().set(ParamId::MusicBoost, 6.0);
+    let mut rig = rig.reopen();
+    assert_eq!(rig.session.state().mode, Mode::Listen);
+    assert_eq!(loudness(&rig), (0.0, 6.0));
+    rig.session.set_mode(Mode::Sing).unwrap();
+    assert_eq!(loudness(&rig), (-10.0, 0.0));
+}
+
+#[test]
+fn listening_starts_by_itself_once_the_devices_are_there() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().fail_start = true;
+    let now = Instant::now();
+    let at = |s| now + Duration::from_secs(s);
+    rig.session.listen_when_ready(now);
+    rig.session.tick(at(1));
+    assert!(!rig.session.state().running && !rig.has(Notice::ListenFailed));
+    rig.world.lock().unwrap().fail_start = false;
+    rig.session.tick(at(3));
+    let state = rig.session.state();
+    assert!(state.running && state.mode == Mode::Listen);
+    // Turned off by hand it stays off.
+    rig.session.stop();
+    rig.session.tick(at(5));
+    assert!(!rig.session.state().running);
+}
+
+#[test]
+fn giving_up_on_listening_is_said_and_can_be_cancelled() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().fail_start = true;
+    let now = Instant::now();
+    rig.session.listen_when_ready(now);
+    rig.session.stop();
+    rig.session.tick(now + Duration::from_secs(61));
+    assert!(!rig.has(Notice::ListenFailed));
+    rig.session.listen_when_ready(now);
+    rig.session.tick(now + Duration::from_secs(63));
+    assert!(rig.has(Notice::ListenFailed));
+    rig.world.lock().unwrap().fail_start = false;
+    rig.session.tick(now + Duration::from_secs(65));
+    assert!(!rig.session.state().running);
+    rig.session.start().unwrap();
+    assert!(!rig.has(Notice::ListenFailed));
+}
+
+#[test]
+fn after_sleep_only_listening_goes_on() {
+    let mut rig = rig();
+    let now = Instant::now();
+    let later = |s| now + Duration::from_secs(s);
+    rig.session.start().unwrap();
+    rig.session.on_sleep();
+    rig.session.on_wake(now);
+    rig.session.tick(later(2));
+    assert!(!rig.session.state().running);
+
+    rig.session.set_mode(Mode::Listen).unwrap();
+    rig.session.start().unwrap();
+    rig.session.on_sleep();
+    assert!(!rig.session.state().running && !rig.world.lock().unwrap().taken);
+    rig.session.on_wake(later(4));
+    rig.session.tick(later(6));
+    assert!(rig.session.state().running);
+}
+
+#[test]
+fn music_presets_are_kept_apart_from_voice_presets() {
+    let mut rig = rig();
+    let params = rig.session.params();
+    rig.session.apply_preset("karaoke").unwrap();
+    rig.session.apply_preset("bass").unwrap();
+    assert_eq!(params.get(ParamId::MusicBass), 7.0);
+    assert_eq!(params.get(ParamId::EchoMix), 0.35);
+    params.set(ParamId::MusicBass, 9.0);
+    // The same name may be used once for each.
+    let mine = rig.session.save_preset("Karaoke", PresetKind::Music);
+    let mine = mine.unwrap();
+    assert!(rig.session.save_preset("Pop", PresetKind::Music).is_err());
+    let state = rig.session.state();
+    assert_eq!(state.preset_id.as_deref(), Some("karaoke"));
+    assert_eq!(state.music_preset_id, Some(mine.id.clone()));
+    let mut rig = rig.reopen();
+    rig.session.apply_preset("natural").unwrap();
+    rig.session.apply_preset(&mine.id).unwrap();
+    assert_eq!(rig.session.params().get(ParamId::MusicBass), 9.0);
+    rig.session.delete_preset(&mine.id).unwrap();
+    let state = rig.session.state();
+    assert_eq!(state.music_preset_id, None);
+    assert_eq!(state.preset_id.as_deref(), Some("karaoke"));
 }

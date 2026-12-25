@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::core::Owned;
 
+use crate::state::Holder;
 use crate::{Endpoints, RouteError, Router};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +35,9 @@ impl Command {
 /// Tries up to `tries` times, as the audio service may not be ready at sign-in.
 /// Returns whether the speaker is back. `disarm` runs only then, so that after a
 /// failure the next sign-in tries again.
+///
+/// `Restore` leaves a speaker alone that a running app holds: an app that starts with Windows
+/// may be faster than this program.
 pub fn run<E: Endpoints>(
     command: &Command,
     router: &Router<E>,
@@ -47,6 +51,9 @@ pub fn run<E: Endpoints>(
     for attempt in 0..tries {
         if attempt > 0 {
             std::thread::sleep(pause);
+        }
+        if *command == Command::Restore && router.is_held() {
+            return true;
         }
         if router.restore().is_ok() {
             if matches!(command, Command::Watch(_)) {
@@ -78,6 +85,21 @@ fn open_watched(pid: u32, started_before: u64) -> Option<Owned<HANDLE>> {
         Owned::new(OpenProcess(access, false, pid).ok()?)
     };
     (start_time(*process)? <= started_before).then_some(process)
+}
+
+pub(crate) fn this_process() -> Option<Holder> {
+    Some(Holder {
+        pid: std::process::id(),
+        started: own_start_time()?,
+    })
+}
+
+pub(crate) fn is_running(holder: Holder) -> bool {
+    open_watched(holder.pid, holder.started).is_some_and(|process| {
+        // SAFETY: the handle is open and was opened with the right to wait.
+        let ended = unsafe { WaitForSingleObject(*process, 0) } == WAIT_OBJECT_0;
+        !ended && start_time(*process) == Some(holder.started)
+    })
 }
 
 fn own_start_time() -> Option<u64> {
@@ -201,8 +223,30 @@ mod tests {
     }
 
     #[test]
+    fn restore_leaves_a_running_app_alone() {
+        let (fake, router, _dir) = taken();
+        let restore = || run(&Command::Restore, &router, || Ok(()), 1, Duration::ZERO);
+        assert!(router.is_held() && restore());
+        assert_eq!(fake.defaults(), [Some(CABLE.into()), Some(CABLE.into())]);
+        // Same id, but another process.
+        change_holder(&router, |h| h.started -= 1);
+        assert!(!router.is_held() && restore());
+        assert_eq!(fake.defaults()[0].as_deref(), Some("desk"));
+    }
+
+    fn change_holder(router: &Router<Fake>, change: impl FnOnce(&mut Holder)) {
+        let path = router.state_file();
+        let Ok(crate::state::Loaded::Valid(mut route)) = crate::state::load(path) else {
+            panic!("nothing taken");
+        };
+        change(route.holder.as_mut().unwrap());
+        crate::state::store(path, &route).unwrap();
+    }
+
+    #[test]
     fn restore_retries_until_windows_is_ready() {
         let (fake, router, _dir) = taken();
+        change_holder(&router, |h| h.started -= 1);
         fake.clear_defaults();
         std::thread::scope(|s| {
             s.spawn(|| {

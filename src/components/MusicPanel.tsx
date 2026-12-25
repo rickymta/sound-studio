@@ -1,11 +1,35 @@
 import { Minus, Plus } from 'lucide-react';
 import { dialText, PARAMS } from '@/lib/params';
+import type { ParamKey } from '@/lib/types';
 import { useSession } from '@/stores/session';
 import { Button } from './controls';
 import { Fader } from './Fader';
-import { Group, Panel, Tone } from './Panel';
+import { Group, Panel } from './Panel';
+import { Presets } from './Presets';
+
+const EFFECTS: [ParamKey, string][] = [
+  ['musicClarity', 'Trong trẻo'],
+  ['musicAmbience', 'Không gian'],
+  ['musicWidth', 'Rộng'],
+  ['musicBass', 'Trầm sâu'],
+  ['musicBoost', 'Mạnh mẽ'],
+];
+
+const BANDS: [ParamKey, string][] = [
+  ['musicEq1', '31'],
+  ['musicEq2', '62'],
+  ['musicEq3', '125'],
+  ['musicEq4', '250'],
+  ['musicEq5', '500'],
+  ['musicEq6', '1k'],
+  ['musicEq7', '2k'],
+  ['musicEq8', '4k'],
+  ['musicEq9', '8k'],
+  ['musicEq10', '16k'],
+];
 
 export function MusicPanel({ className }: { className?: string }) {
+  const singing = useSession((s) => s.app!.mode === 'sing');
   return (
     <Panel
       title="Nhạc"
@@ -15,12 +39,32 @@ export function MusicPanel({ className }: { className?: string }) {
       className={className}
     >
       <div className="flex h-full flex-col gap-2">
-        <Group title="Âm sắc" className="max-h-64 flex-1">
-          <Tone of="Nhạc" low="musicLow" mid="musicMid" high="musicHigh" />
+        <Presets kind="music" />
+        <Group
+          title="Làm đẹp nhạc"
+          toggle="musicFxOn"
+          hint="tắt để nghe tiếng gốc"
+          className="flex-1"
+        >
+          <div className="flex h-full flex-col gap-2 pt-1">
+            <div className="grid min-h-28 flex-1 grid-cols-5">
+              {EFFECTS.map(([param, name]) => (
+                <Fader key={param} param={param} label={name} caption={name} vertical />
+              ))}
+            </div>
+            <div className="grid min-h-28 flex-1 grid-cols-10">
+              {BANDS.map(([param, hz]) => (
+                <Fader key={param} param={param} label={`Dải ${hz} Hz`} caption={hz} vertical />
+              ))}
+            </div>
+            <Group title="Tự cân độ to" toggle="musicLevelOn" hint="các bài to như nhau" />
+          </div>
         </Group>
-        <Group title="Tự nhỏ khi hát" toggle="duckOn">
-          <Fader param="duckSensitivity" label="Tự nhỏ khi hát: độ nhạy" caption="Độ nhạy" />
-        </Group>
+        <div className={singing ? '' : 'opacity-45'}>
+          <Group title="Tự nhỏ khi hát" toggle="duckOn">
+            <Fader param="duckSensitivity" label="Tự nhỏ khi hát: độ nhạy" caption="Độ nhạy" />
+          </Group>
+        </div>
         <KeyChange />
       </div>
     </Panel>

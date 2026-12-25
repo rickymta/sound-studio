@@ -5,7 +5,7 @@ test('ranges and defaults are the ones in the Rust source', () => {
   const specs = [
     ...rust.matchAll(/spec\(ParamId::\w+, "(\w+)", ([-\d.]+), ([-\d.]+), ([-\d.]+)\)/g),
   ];
-  expect(specs).toHaveLength(22);
+  expect(specs).toHaveLength(36);
   expect(Object.keys(PARAMS)).toEqual(specs.map((m) => m[1]));
   for (const [, key, min, max, initial] of specs) {
     expect(PARAMS[key as keyof typeof PARAMS], key).toMatchObject({
@@ -27,6 +27,7 @@ test('values are shown without technical units', () => {
   expect(dialText('voiceLow', 3)).toBe('+3');
   expect(dialText('voiceLow', -2.5)).toBe('−2,5');
   expect(dialText('voiceLow', 0)).toBe('0');
+  expect(dialText('musicBass', 2.5)).toBe('2,5');
   expect(dialText('echoMix', 0.35)).toBe('35%');
   expect(dialText('echoTimeMs', 320)).toBe('0,32 giây');
 });

@@ -1,5 +1,5 @@
 import { Power } from 'lucide-react';
-import type { AppState, Device } from '@/lib/types';
+import type { AppState, Device, Mode } from '@/lib/types';
 import { useSession } from '@/stores/session';
 import { Button, Select } from './controls';
 import { Help } from './Help';
@@ -23,7 +23,11 @@ export function TopBar() {
 
   return (
     <header className="flex shrink-0 items-start gap-5">
-      <PowerButton app={app} ready={micId !== null && outputId !== null} />
+      <PowerButton
+        app={app}
+        ready={outputId !== null && (app.mode === 'listen' || micId !== null)}
+      />
+      <ModeChoice mode={app.mode} />
       <div className="grid max-w-xl min-w-0 flex-1 gap-2">
         <Select
           label="Micro"
@@ -69,8 +73,39 @@ export function TopBar() {
   );
 }
 
+const MODES: [Mode, string, string][] = [
+  ['listen', 'Nghe nhạc', 'Làm đẹp tiếng của máy, không mở micro'],
+  ['sing', 'Hát', 'Thêm giọng từ micro'],
+];
+
+function ModeChoice({ mode }: { mode: Mode }) {
+  const run = useSession((s) => s.run);
+  return (
+    <div role="radiogroup" aria-label="Chế độ" className="grid shrink-0 gap-2">
+      {MODES.map(([id, name, title]) => (
+        <button
+          key={id}
+          type="button"
+          role="radio"
+          aria-checked={mode === id}
+          title={title}
+          onClick={() => void run((api) => api.setMode(id), { settle: true })}
+          className={`h-8 rounded-md border px-3 font-semibold ${
+            mode === id
+              ? 'border-lit text-lit'
+              : 'border-line bg-raised text-muted hover:bg-raised-hover hover:text-ink'
+          }`}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
   const { running, cableInstalled, latencyMs } = app;
+  const listening = app.mode === 'listen';
   const busy = useSession((s) => s.busy);
   const { start, stop } = useSession.getState();
 
@@ -80,13 +115,17 @@ function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
       : 'Đang tắt…'
     : running
       ? latencyMs === null
-        ? 'Đang bật'
+        ? listening
+          ? 'Đang nghe nhạc'
+          : 'Đang bật'
         : `Trễ ước tính ${Math.round(latencyMs)} ms`
       : !cableInstalled
         ? 'Cần cài VB-CABLE trước'
         : !ready
-          ? 'Hãy chọn micro và loa'
-          : 'Đang tắt, bấm để hát';
+          ? listening
+            ? 'Hãy chọn loa'
+            : 'Hãy chọn micro và loa'
+          : `Đang tắt, bấm để ${listening ? 'nghe' : 'hát'}`;
 
   return (
     <div className="flex w-48 shrink-0 flex-col gap-1">

@@ -22,7 +22,9 @@ use windows::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
     PowerUnregisterSuspendResumeNotification,
 };
-use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+};
 
 use crate::session::{Audio, Rivals, Routing, Sound, TakeError};
 
@@ -68,6 +70,9 @@ impl Sound for RealSound {
     }
     fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError> {
         self.0.reopen_mic(id)
+    }
+    fn close_mic(&mut self) {
+        self.0.close_mic();
     }
     fn poll(&mut self) -> Vec<EngineEvent> {
         self.0.poll()
@@ -206,12 +211,19 @@ impl Routing for RealRouting {
     }
 }
 
-type OnSuspend = Box<dyn Fn() + Send + Sync>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    /// Just before the computer goes to sleep.
+    Sleeps,
+    Woke,
+}
 
-/// Calls a function just before the computer goes to sleep, until it is dropped.
+type OnPower = Box<dyn Fn(Power) + Send + Sync>;
+
+/// Calls a function when the computer goes to sleep and wakes up, until it is dropped.
 pub struct SleepWatch {
     registration: HPOWERNOTIFY,
-    callback: *mut OnSuspend,
+    callback: *mut OnPower,
 }
 
 // SAFETY: both fields are only touched again by the one drop, and the function is `Sync`.
@@ -224,16 +236,21 @@ unsafe extern "system" fn on_power(
     kind: u32,
     _setting: *const c_void,
 ) -> u32 {
-    if kind == PBT_APMSUSPEND {
+    let power = match kind {
+        PBT_APMSUSPEND => Some(Power::Sleeps),
+        PBT_APMRESUMEAUTOMATIC => Some(Power::Woke),
+        _ => None,
+    };
+    if let Some(power) = power {
         // SAFETY: Windows passes back the pointer from `watch_sleep`, which lives until after
         // the registration has ended.
-        let callback = unsafe { &*context.cast::<OnSuspend>() };
-        callback();
+        let callback = unsafe { &*context.cast::<OnPower>() };
+        callback(power);
     }
     0
 }
 
-pub fn watch_sleep(callback: OnSuspend) -> Option<SleepWatch> {
+pub fn watch_sleep(callback: OnPower) -> Option<SleepWatch> {
     let callback = Box::into_raw(Box::new(callback));
     let mut parameters = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
         Callback: Some(on_power),
@@ -293,6 +310,6 @@ mod tests {
 
     #[test]
     fn sleep_can_be_watched() {
-        assert!(watch_sleep(Box::new(|| {})).is_some());
+        assert!(watch_sleep(Box::new(|_| {})).is_some());
     }
 }

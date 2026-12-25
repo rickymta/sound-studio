@@ -34,7 +34,8 @@ const SHARED_EXTRA_MS: f32 = 4.0;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
-    pub mic_id: String,
+    /// `None` for listening without singing.
+    pub mic_id: Option<String>,
     pub output_id: String,
     pub always_shared: bool,
 }
@@ -198,9 +199,12 @@ impl Engine {
     /// Opens everything but stays silent until `play`.
     pub fn start(config: &EngineConfig, params: Arc<ParamStore>) -> Result<Self, AudioError> {
         let devices = list_devices()?;
-        let mic = device(&devices, &config.mic_id)?;
+        let mic = match &config.mic_id {
+            Some(id) => Some(device(&devices, id)?),
+            None => None,
+        };
         let output = device(&devices, &config.output_id)?;
-        check_mic(mic)?;
+        mic.map_or(Ok(()), check_mic)?;
         check_output(output)?;
         let cable = find_cable(&devices).ok_or(AudioError::DeviceGone)?;
 
@@ -209,7 +213,14 @@ impl Engine {
         let shared = Arc::new(Shared::new());
         let volume = follow_volume(&cable.input_id, ALL, shared.clone(), |s| &s.windows_volume)?;
 
-        let (mic_stream, mic_input) = open_mic(&mic.id, &mut reports)?;
+        let (mic_stream, mic_input) = match mic {
+            Some(mic) => {
+                let (stream, input) = open_mic(&mic.id, &mut reports)?;
+                (Some(stream), input)
+            }
+            // Never filled, so silent.
+            None => (None, input(1).1),
+        };
         let (producer, mut music_input) = input(2);
         let (music_id, music_lost) = reports.stream(EngineEvent::MusicLost);
         let music = open_capture(
@@ -230,7 +241,7 @@ impl Engine {
             trash,
             reports,
             lost,
-            mic: Some(mic_stream),
+            mic: mic_stream,
             output: None,
             music,
             music_id,
@@ -333,6 +344,11 @@ impl Engine {
         self.mic = Some(mic);
         self.send(Command::Mic(Box::new(input)));
         Ok(())
+    }
+
+    /// Lets go of the microphone. The music goes on.
+    pub fn close_mic(&mut self) {
+        self.mic = None;
     }
 
     fn send(&mut self, command: Command) {

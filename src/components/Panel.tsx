@@ -11,13 +11,15 @@ interface PanelProps {
   gain: ParamKey;
   gainLabel: string;
   aside?: ReactNode;
+  /** Nothing in here has an effect right now. */
+  dimmed?: boolean;
   className?: string;
   children: ReactNode;
 }
 
 /** One channel of the desk: a tape-coloured name, the level and volume strip, then its controls. */
 export function Panel(props: PanelProps) {
-  const { title, channel, gain, gainLabel, aside, className = '', children } = props;
+  const { title, channel, gain, gainLabel, aside, dimmed, className = '', children } = props;
   return (
     <section
       aria-label={title}
@@ -30,7 +32,7 @@ export function Panel(props: PanelProps) {
         </h2>
         {aside}
       </header>
-      <div className="flex min-h-0 flex-1 gap-4 px-3 pb-3">
+      <div className={`flex min-h-0 flex-1 gap-4 px-3 pb-3 ${dimmed ? 'opacity-45' : ''}`}>
         <div className="flex shrink-0 gap-1.5 rounded-md bg-groove/50 px-2 py-2">
           <Fader param={gain} label={gainLabel} caption="Âm lượng" vertical />
           <Meter channel={channel} className="w-2.5" />

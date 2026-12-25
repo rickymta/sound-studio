@@ -12,6 +12,13 @@ use windows::core::HSTRING;
 
 use crate::RouteError;
 
+/// The process that holds the speaker. The start time tells it from a later one with the same id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub pid: u32,
+    pub started: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedRoute {
     pub console: String,
@@ -20,6 +27,8 @@ pub struct SavedRoute {
     pub cable_scalar: f32,
     pub cable_mute: bool,
     pub fallback: String,
+    #[serde(default)]
+    pub holder: Option<Holder>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,6 +103,7 @@ mod tests {
             cable_scalar: 0.5,
             cable_mute: true,
             fallback: "f".into(),
+            holder: None,
         }
     }
 

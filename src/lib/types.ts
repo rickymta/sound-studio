@@ -22,9 +22,23 @@ export type ParamKey =
   | 'reverbMix'
   | 'reverbSize'
   | 'musicGain'
-  | 'musicLow'
-  | 'musicMid'
-  | 'musicHigh'
+  | 'musicFxOn'
+  | 'musicClarity'
+  | 'musicAmbience'
+  | 'musicWidth'
+  | 'musicBass'
+  | 'musicBoost'
+  | 'musicLevelOn'
+  | 'musicEq1'
+  | 'musicEq2'
+  | 'musicEq3'
+  | 'musicEq4'
+  | 'musicEq5'
+  | 'musicEq6'
+  | 'musicEq7'
+  | 'musicEq8'
+  | 'musicEq9'
+  | 'musicEq10'
   | 'duckOn'
   | 'duckSensitivity'
   | 'musicPitch'
@@ -48,12 +62,15 @@ export interface Device {
   exclusiveMinMs: number;
 }
 
+export type PresetKind = 'voice' | 'music';
+
 export interface Preset {
   id: string;
   name: string;
+  kind: PresetKind;
   /** Built-in presets cannot be renamed or deleted. */
   builtin: boolean;
-  /** Every voice parameter except `voiceGain`. */
+  /** The sound of the voice or of the music, but never how loud it is. */
   params: Partial<Params>;
 }
 
@@ -77,6 +94,8 @@ export type Notice =
   | 'fxsoundRunning'
   | 'musicLost'
   | 'guardLost'
+  /** Listening should have started by itself, but no output appeared in time. */
+  | 'listenFailed'
   | 'tooQuiet'
   | 'deckstudioMic'
   | 'noMusic'
@@ -91,9 +110,14 @@ export type Notice =
   | 'diskFull'
   | 'recordError';
 
+/** Listening leaves the microphone closed. */
+export type Mode = 'listen' | 'sing';
+
 export interface AppState {
   running: boolean;
-  /** False while running when the microphone was unplugged and not yet turned back on. */
+  /** Each mode has its own `musicGain` and `musicBoost`. */
+  mode: Mode;
+  /** False when listening, or when the microphone was unplugged and not yet turned back on. */
   voiceOn: boolean;
   /** Chosen (or suggested) device. May name a device that is not in `devices` right now. */
   micId: string | null;
@@ -105,6 +129,7 @@ export interface AppState {
   presets: Preset[];
   /** Last preset applied or saved. Unchanged by `set_param`; null once that preset is deleted. */
   presetId: string | null;
+  musicPresetId: string | null;
   alwaysShared: boolean;
   /** Estimated microphone to speaker delay; null when not running. */
   latencyMs: number | null;
@@ -135,14 +160,18 @@ export interface Api {
   selectMic(id: string): Promise<void>;
   selectOutput(id: string): Promise<void>;
   setAlwaysShared(on: boolean): Promise<void>;
+  /** Also while sound is on. Rejects and changes nothing when the microphone does not open. */
+  setMode(mode: Mode): Promise<void>;
+  startsWithWindows(): Promise<boolean>;
+  setStartsWithWindows(on: boolean): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
   enableVoice(): Promise<void>;
   testOutput(id: string): Promise<void>;
   reclaimDefault(): Promise<void>;
   applyPreset(id: string): Promise<void>;
-  /** Saves the current voice settings and makes the new preset the current one. */
-  savePreset(name: string): Promise<Preset>;
+  /** Saves the current settings of the voice or the music and makes the new preset the current one. */
+  savePreset(name: string, kind: PresetKind): Promise<Preset>;
   renamePreset(id: string, name: string): Promise<void>;
   deletePreset(id: string): Promise<void>;
   openLink(target: LinkTarget): Promise<void>;

@@ -15,7 +15,8 @@ use karaoke_dsp::params::{ParamId, ParamStore, by_key, db_to_gain};
 use serde::Serialize;
 
 use crate::store::{
-    OutputSettings, Preset, Settings, Store, Values, all_values, apply, builtin_presets, capture,
+    Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values, all_values,
+    apply, builtin_presets, capture,
 };
 
 /// The error is a sentence for the user.
@@ -37,6 +38,7 @@ pub trait Sound: Send {
     fn close_output(&mut self);
     fn open_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError>;
     fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError>;
+    fn close_mic(&mut self);
     fn poll(&mut self) -> Vec<EngineEvent>;
     fn meters(&self) -> Meters;
     fn status(&self) -> EngineStatus;
@@ -86,6 +88,7 @@ pub enum Notice {
     OutputLost,
     MusicLost,
     GuardLost,
+    ListenFailed,
     TooQuiet,
     HowlDucked,
     PolicyFailed,
@@ -112,6 +115,7 @@ pub struct Recording {
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     pub running: bool,
+    pub mode: Mode,
     pub voice_on: bool,
     pub mic_id: Option<String>,
     pub output_id: Option<String>,
@@ -119,6 +123,7 @@ pub struct AppState {
     pub params: Values,
     pub presets: Vec<Preset>,
     pub preset_id: Option<String>,
+    pub music_preset_id: Option<String>,
     pub always_shared: bool,
     pub latency_ms: Option<f32>,
     pub cable_installed: bool,
@@ -135,6 +140,7 @@ struct Trouble {
     output_lost: bool,
     music_lost: bool,
     guard_lost: bool,
+    listen_failed: bool,
     policy_failed: bool,
     disk_full: bool,
     record_error: bool,
@@ -145,6 +151,8 @@ struct Trouble {
 const SLOW_CHECK: Duration = Duration::from_secs(1);
 const NO_MUSIC_AFTER: Duration = Duration::from_secs(10);
 const HOWL_SHOWN: Duration = Duration::from_secs(6);
+/// Devices can be slow to appear after sign-in and after sleep.
+const DEVICES_APPEAR: Duration = Duration::from_secs(60);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// −60 dBFS; an idle cable gives exact silence.
 const MUSIC_FLOOR: f32 = 0.001;
@@ -171,6 +179,10 @@ pub struct Session {
     music_heard: Option<Instant>,
     slow_checked: Option<Instant>,
     save_at: Option<Instant>,
+    /// Tries to turn listening on until then.
+    listen_until: Option<Instant>,
+    /// Listening was on when the computer went to sleep.
+    listen_on_wake: bool,
 }
 
 impl Session {
@@ -208,6 +220,8 @@ impl Session {
             music_heard: None,
             slow_checked: None,
             save_at: None,
+            listen_until: None,
+            listen_on_wake: false,
         };
         session.refresh_devices();
         session.load_output_settings();
@@ -247,6 +261,7 @@ impl Session {
         let status = self.sound.as_ref().map(|s| s.status());
         AppState {
             running: self.sound.is_some(),
+            mode: self.settings.mode,
             voice_on: self.voice_on,
             mic_id: self.settings.mic_id.clone(),
             output_id: self.settings.output_id.clone(),
@@ -257,6 +272,7 @@ impl Session {
                 .chain(self.presets.iter().cloned())
                 .collect(),
             preset_id: self.settings.preset_id.clone(),
+            music_preset_id: self.settings.music_preset_id.clone(),
             always_shared: self.settings.always_shared,
             // Steps of a tenth, or it would count as a change all the time.
             latency_ms: status
@@ -270,6 +286,8 @@ impl Session {
 
     fn notices(&self, status: Option<EngineStatus>) -> Vec<Notice> {
         let running = self.sound.is_some();
+        // Delay, a quiet voice and a computer without sound matter only to a singer.
+        let singing = self.settings.mode == Mode::Sing;
         let t = &self.trouble;
         let bluetooth = [&self.settings.mic_id, &self.settings.output_id]
             .into_iter()
@@ -282,6 +300,7 @@ impl Session {
             (Notice::OutputLost, t.output_lost),
             (Notice::MusicLost, t.music_lost),
             (Notice::GuardLost, t.guard_lost),
+            (Notice::ListenFailed, t.listen_failed),
             (Notice::MicLost, t.mic_lost),
             (Notice::HowlDucked, running && t.howl_until.is_some()),
             (Notice::DefaultTaken, running && t.default_taken),
@@ -295,17 +314,21 @@ impl Session {
             ),
             (Notice::DiskFull, t.disk_full),
             (Notice::RecordError, t.record_error),
-            (Notice::NoMusic, running && t.no_music),
+            (Notice::NoMusic, running && singing && t.no_music),
             (Notice::DeckstudioMic, running && t.rivals.deckstudio_mic),
             (Notice::FxsoundRunning, running && t.rivals.fxsound),
             (
                 Notice::TooQuiet,
-                status.is_some_and(|s| {
-                    s.windows_gain * db_to_gain(self.params.get(ParamId::MasterGain)) < QUIET
-                }),
+                singing
+                    && status.is_some_and(|s| {
+                        s.windows_gain * db_to_gain(self.params.get(ParamId::MasterGain)) < QUIET
+                    }),
             ),
-            (Notice::SharedFallback, status.is_some_and(|s| s.slow)),
-            (Notice::Bluetooth, bluetooth),
+            (
+                Notice::SharedFallback,
+                singing && status.is_some_and(|s| s.slow),
+            ),
+            (Notice::Bluetooth, singing && bluetooth),
         ]
         .into_iter()
         .filter_map(|(notice, shown)| shown.then_some(notice))
@@ -315,6 +338,93 @@ impl Session {
     // ---- On and off ----
 
     pub fn start(&mut self) -> Reply {
+        self.listen_until = None;
+        self.turn_on()
+    }
+
+    /// Chooses between listening and singing. While sound is on the music goes on, with a short
+    /// gap where the output has to be opened in another way.
+    pub fn set_mode(&mut self, mode: Mode) -> Reply {
+        self.listen_until = None;
+        if self.settings.mode == mode {
+            return Ok(());
+        }
+        if let Some(sound) = &mut self.sound {
+            match mode {
+                Mode::Sing => {
+                    let id = self.settings.mic_id.as_ref().ok_or("Hãy chọn micro.")?;
+                    // On an error everything stays as it is.
+                    sound.reopen_mic(id).map_err(|e| describe(&e))?;
+                }
+                Mode::Listen => sound.close_mic(),
+            }
+            self.voice_on = mode == Mode::Sing;
+            self.trouble.mic_lost = false;
+            self.trouble.no_music = false;
+            self.music_heard = None;
+        }
+        let was_shared = self.plays_shared();
+        self.keep_loudness();
+        self.settings.mode = mode;
+        self.save_soon();
+        if was_shared == self.plays_shared() {
+            self.load_loudness();
+            return Ok(());
+        }
+        if let Some(sound) = &mut self.sound {
+            sound.close_output();
+        }
+        self.load_loudness();
+        self.reopen_output()
+    }
+
+    /// Nobody waits for their own voice when only listening, so other apps may share the output.
+    fn plays_shared(&self) -> bool {
+        self.settings.always_shared || self.settings.mode == Mode::Listen
+    }
+
+    fn keep_loudness(&mut self) {
+        let now = MusicLoudness {
+            gain: self.params.get(ParamId::MusicGain),
+            boost: self.params.get(ParamId::MusicBoost),
+        };
+        match self.settings.mode {
+            Mode::Listen => self.settings.listening = now,
+            Mode::Sing => self.settings.singing = now,
+        }
+    }
+
+    fn load_loudness(&mut self) {
+        let wanted = match self.settings.mode {
+            Mode::Listen => self.settings.listening,
+            Mode::Sing => self.settings.singing,
+        };
+        self.params.set(ParamId::MusicGain, wanted.gain);
+        self.params.set(ParamId::MusicBoost, wanted.boost);
+    }
+
+    /// Turns listening on as soon as the devices are there.
+    pub fn listen_when_ready(&mut self, now: Instant) {
+        if self.sound.is_none() && self.set_mode(Mode::Listen).is_ok() {
+            self.listen_until = Some(now + DEVICES_APPEAR);
+        }
+    }
+
+    pub fn on_sleep(&mut self) {
+        let listening = self.settings.mode == Mode::Listen && self.sound.is_some();
+        let wanted = listening || self.listen_until.is_some();
+        self.stop();
+        self.listen_on_wake = wanted;
+    }
+
+    /// Only listening goes on by itself: a microphone that suddenly opens can howl.
+    pub fn on_wake(&mut self, now: Instant) {
+        if std::mem::take(&mut self.listen_on_wake) {
+            self.listen_when_ready(now);
+        }
+    }
+
+    fn turn_on(&mut self) -> Reply {
         if self.sound.is_some() {
             return Ok(());
         }
@@ -322,16 +432,18 @@ impl Session {
         let Some(cable) = find_cable(&self.devices) else {
             return Err("Máy chưa có VB-CABLE. Hãy cài trước khi bật tiếng.".into());
         };
-        let (Some(mic_id), Some(output_id)) = (
-            self.settings.mic_id.clone(),
-            self.settings.output_id.clone(),
-        ) else {
+        let singing = self.settings.mode == Mode::Sing;
+        let mic_id = self.settings.mic_id.clone().filter(|_| singing);
+        if singing && mic_id.is_none() {
             return Err("Hãy chọn micro và loa.".into());
+        }
+        let Some(output_id) = self.settings.output_id.clone() else {
+            return Err("Hãy chọn loa.".into());
         };
         let config = EngineConfig {
             mic_id,
             output_id: output_id.clone(),
-            always_shared: self.settings.always_shared,
+            always_shared: self.plays_shared(),
         };
         let mut sound = self
             .audio
@@ -354,13 +466,15 @@ impl Session {
         }
         sound.play();
         self.sound = Some(sound);
-        self.voice_on = true;
+        self.voice_on = singing;
         self.music_heard = None;
         self.slow_checked = None;
         Ok(())
     }
 
     pub fn stop(&mut self) {
+        self.listen_until = None;
+        self.listen_on_wake = false;
         self.record_end();
         if let Some(sound) = self.sound.take() {
             sound.stop();
@@ -383,6 +497,9 @@ impl Session {
         let Some(sound) = &mut self.sound else {
             return Err("Hãy bật tiếng trước.".into());
         };
+        if self.settings.mode == Mode::Listen {
+            return Err("Hãy chuyển sang Hát trước.".into());
+        }
         let Some(id) = &self.settings.mic_id else {
             return Err("Hãy chọn micro.".into());
         };
@@ -411,6 +528,7 @@ impl Session {
         self.settings.mic_id = Some(id.to_owned());
         self.save_soon();
         if self.sound.is_some()
+            && self.settings.mode == Mode::Sing
             && let Err(e) = self.enable_voice()
         {
             self.voice_on = false;
@@ -442,17 +560,22 @@ impl Session {
         if self.settings.always_shared == on {
             return Ok(());
         }
+        let was_shared = self.plays_shared();
         self.settings.always_shared = on;
         self.save_soon();
+        if was_shared == self.plays_shared() {
+            return Ok(());
+        }
         self.reopen_output()
     }
 
     /// Opens the chosen output if sound is on. If that fails, sound goes off.
     fn reopen_output(&mut self) -> Reply {
+        let shared = self.plays_shared();
         let (Some(sound), Some(id)) = (&mut self.sound, &self.settings.output_id) else {
             return Ok(());
         };
-        if let Err(e) = sound.open_output(id, self.settings.always_shared) {
+        if let Err(e) = sound.open_output(id, shared) {
             self.stop();
             self.trouble.output_lost = true;
             return Err(describe(&e));
@@ -499,13 +622,20 @@ impl Session {
             .chain(self.presets.iter().cloned())
             .find(|p| p.id == id)
             .ok_or("Mẫu này không còn nữa.")?;
-        apply(&self.params, &preset.params);
-        self.settings.preset_id = Some(preset.id);
+        apply(&self.params, &preset);
+        *self.current_preset(preset.kind) = Some(preset.id);
         self.save_soon();
         Ok(())
     }
 
-    fn check_name(&self, name: &str, own_id: Option<&str>) -> Reply<String> {
+    fn current_preset(&mut self, kind: PresetKind) -> &mut Option<String> {
+        match kind {
+            PresetKind::Voice => &mut self.settings.preset_id,
+            PresetKind::Music => &mut self.settings.music_preset_id,
+        }
+    }
+
+    fn check_name(&self, name: &str, kind: PresetKind, own_id: Option<&str>) -> Reply<String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Hãy đặt tên cho mẫu.".into());
@@ -513,18 +643,19 @@ impl Session {
         if name.chars().count() > 40 {
             return Err("Tên mẫu dài quá, tối đa 40 ký tự.".into());
         }
-        let taken = builtin_presets()
-            .iter()
-            .chain(&self.presets)
-            .any(|p| Some(p.id.as_str()) != own_id && p.name.to_lowercase() == name.to_lowercase());
+        let taken = builtin_presets().iter().chain(&self.presets).any(|p| {
+            p.kind == kind
+                && Some(p.id.as_str()) != own_id
+                && p.name.to_lowercase() == name.to_lowercase()
+        });
         if taken {
             return Err("Đã có mẫu tên này. Hãy đặt tên khác.".into());
         }
         Ok(name.to_owned())
     }
 
-    pub fn save_preset(&mut self, name: &str) -> Reply<Preset> {
-        let name = self.check_name(name, None)?;
+    pub fn save_preset(&mut self, name: &str, kind: PresetKind) -> Reply<Preset> {
+        let name = self.check_name(name, kind, None)?;
         let mut number = unix_ms();
         while self
             .presets
@@ -536,18 +667,19 @@ impl Session {
         let preset = Preset {
             id: format!("user-{number}"),
             name,
+            kind,
             builtin: false,
-            params: capture(&self.params),
+            params: capture(&self.params, kind),
         };
         self.change_presets(|presets| presets.push(preset.clone()))?;
-        self.settings.preset_id = Some(preset.id.clone());
+        *self.current_preset(kind) = Some(preset.id.clone());
         self.save_soon();
         Ok(preset)
     }
 
     pub fn rename_preset(&mut self, id: &str, name: &str) -> Reply {
-        self.own_preset(id)?;
-        let name = self.check_name(name, Some(id))?;
+        let kind = self.own_preset(id)?;
+        let name = self.check_name(name, kind, Some(id))?;
         self.change_presets(|presets| {
             for preset in presets.iter_mut().filter(|p| p.id == id) {
                 preset.name.clone_from(&name);
@@ -556,23 +688,25 @@ impl Session {
     }
 
     pub fn delete_preset(&mut self, id: &str) -> Reply {
-        self.own_preset(id)?;
+        let kind = self.own_preset(id)?;
         self.change_presets(|presets| presets.retain(|p| p.id != id))?;
-        if self.settings.preset_id.as_deref() == Some(id) {
-            self.settings.preset_id = None;
+        let current = self.current_preset(kind);
+        if current.as_deref() == Some(id) {
+            *current = None;
             self.save_soon();
         }
         Ok(())
     }
 
-    fn own_preset(&self, id: &str) -> Reply {
+    fn own_preset(&self, id: &str) -> Reply<PresetKind> {
         if builtin_presets().iter().any(|p| p.id == id) {
             return Err("Không sửa hay xoá được mẫu có sẵn.".into());
         }
-        if !self.presets.iter().any(|p| p.id == id) {
-            return Err("Mẫu này không còn nữa.".into());
-        }
-        Ok(())
+        self.presets
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.kind)
+            .ok_or_else(|| "Mẫu này không còn nữa.".into())
     }
 
     /// Changes the presets only if the change also reached the disk.
@@ -680,8 +814,16 @@ impl Session {
                 }
                 self.trouble.rivals = self.audio.rivals();
                 self.trouble.default_taken = !self.trouble.policy_failed && !self.routing.is_ours();
-            } else if self.restore_pending {
-                self.give_back();
+            } else {
+                if self.restore_pending {
+                    self.give_back();
+                }
+                if let Some(until) = self.listen_until
+                    && (self.turn_on().is_ok() || now >= until)
+                {
+                    self.listen_until = None;
+                    self.trouble.listen_failed = self.sound.is_none();
+                }
             }
         }
         meters
@@ -726,6 +868,7 @@ impl Session {
     pub fn save_now(&mut self) {
         self.save_at = None;
         self.keep_output_settings();
+        self.keep_loudness();
         self.settings.params = all_values(&self.params);
         let _ = self.store.save_settings(&self.settings);
     }

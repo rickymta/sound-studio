@@ -108,7 +108,7 @@ describe('faders', () => {
 
   test('faders are native sliders, so arrow keys work, with a readable value', async () => {
     await open();
-    const s = slider('Nhạc: trầm');
+    const s = slider('Giọng: trầm');
     expect([s.type, s.min, s.max, s.step]).toEqual(['range', '-12', '12', '0.5']);
     fireEvent.change(s, { target: { value: '2.5' } });
     expect(s.getAttribute('aria-valuetext')).toBe('+2,5');
@@ -232,7 +232,7 @@ describe('presets', () => {
     expect(await screen.findByText('Đã có mẫu tên này.')).toBeTruthy();
     fireEvent.click(button('Lưu'));
     await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
-    expect(fakeApi.savePreset).toHaveBeenCalledWith('A');
+    expect(fakeApi.savePreset).toHaveBeenCalledWith('A', 'voice');
   });
 
   test('only own presets can be renamed or deleted, and deleting asks first', async () => {
@@ -250,6 +250,57 @@ describe('presets', () => {
     expect(fakeApi.deletePreset).not.toHaveBeenCalled();
     fireEvent.click(button('Xoá'));
     await waitFor(() => expect(fakeApi.deletePreset).toHaveBeenCalledWith('mine'));
+  });
+});
+
+describe('listening', () => {
+  test('needs only an output, and says what it does', async () => {
+    await open({ mode: 'listen', micId: null });
+    expect(button('Bật tiếng').disabled).toBe(false);
+    expect(screen.getByText('Đang tắt, bấm để nghe')).toBeTruthy();
+    expect(screen.getByText('Micro tắt khi Nghe nhạc')).toBeTruthy();
+    change({ mode: 'listen', running: true, voiceOn: false });
+    expect(screen.getByText('Đang nghe nhạc')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Bật lại giọng' })).toBeNull();
+  });
+
+  test('the mode can be changed while sound is on', async () => {
+    await open({ mode: 'listen', running: true, voiceOn: false });
+    const radio = (name: string) => screen.getByRole('radio', { name });
+    expect(radio('Nghe nhạc').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(radio('Hát'));
+    await waitFor(() => expect(fakeApi.setMode).toHaveBeenCalledWith('sing'));
+  });
+
+  test('starting with Windows is read from Windows', async () => {
+    fakeApi.startsWithWindows.mockResolvedValue(true);
+    await open();
+    const option = () => screen.getByRole('switch', { name: 'Mở cùng Windows' });
+    await waitFor(() => expect(option().getAttribute('aria-checked')).toBe('true'));
+    fakeApi.startsWithWindows.mockResolvedValue(false);
+    fireEvent.click(option());
+    await waitFor(() => expect(fakeApi.setStartsWithWindows).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(option().getAttribute('aria-checked')).toBe('false'));
+  });
+});
+
+describe('music effects', () => {
+  test('one switch compares with the original sound', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('switch', { name: 'Làm đẹp nhạc' }));
+    await waitFor(() => expect(fakeApi.setParam).toHaveBeenCalledWith('musicFxOn', 0));
+    fireEvent.change(slider('Dải 1k Hz'), { target: { value: '4' } });
+    await waitFor(() => expect(fakeApi.setParam).toHaveBeenCalledWith('musicEq6', 4));
+  });
+
+  test('music has presets of its own', async () => {
+    await open();
+    expect(options('Mẫu')).toEqual(['Chưa chọn mẫu', 'Phòng thu', 'Karaoke', 'Của tôi']);
+    expect(options('Mẫu nhạc')).toEqual(['Chưa chọn mẫu', 'Tự nhiên', 'Trầm mạnh']);
+    fireEvent.click(button('Lưu mẫu nhạc'));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Tên mẫu' }), { target: { value: 'B' } });
+    fireEvent.click(button('Lưu'));
+    await waitFor(() => expect(fakeApi.savePreset).toHaveBeenCalledWith('B', 'music'));
   });
 });
 
