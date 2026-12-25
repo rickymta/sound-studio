@@ -1,0 +1,40 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { createDemo } from './demo';
+import type { Api, AppState, Meters, Unsubscribe } from './types';
+
+function subscribe<T>(event: string, listener: (payload: T) => void): Unsubscribe {
+  let active = true;
+  const listening = listen<T>(event, (e) => {
+    if (active) listener(e.payload);
+  });
+  return () => {
+    active = false;
+    void listening.then((off) => off());
+  };
+}
+
+const tauriApi: Api = {
+  getState: () => invoke('get_state'),
+  setParam: (key, value) => invoke('set_param', { key, value }),
+  selectMic: (id) => invoke('select_mic', { id }),
+  selectOutput: (id) => invoke('select_output', { id }),
+  setAlwaysShared: (on) => invoke('set_always_shared', { on }),
+  start: () => invoke('start'),
+  stop: () => invoke('stop'),
+  enableVoice: () => invoke('enable_voice'),
+  testOutput: (id) => invoke('test_output', { id }),
+  reclaimDefault: () => invoke('reclaim_default'),
+  applyPreset: (id) => invoke('apply_preset', { id }),
+  savePreset: (name) => invoke('save_preset', { name }),
+  renamePreset: (id, name) => invoke('rename_preset', { id, name }),
+  deletePreset: (id) => invoke('delete_preset', { id }),
+  openLink: (target) => invoke('open_link', { target }),
+  recordStart: () => invoke('record_start'),
+  recordStop: () => invoke('record_stop'),
+  onState: (listener) => subscribe<AppState>('state', listener),
+  onMeters: (listener) => subscribe<Meters>('meters', listener),
+};
+
+/** The only way the interface reaches the back end. In a plain browser the demo answers instead. */
+export const api: Api = isTauri() ? tauriApi : createDemo();

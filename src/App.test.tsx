@@ -1,0 +1,336 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Profiler } from 'react';
+import { defaultParams } from '@/lib/params';
+import type { AppState, Notice } from '@/lib/types';
+import { emitMeters, emitState, fakeApi, setBackend } from '@/test/fakeApi';
+import { useSession } from '@/stores/session';
+import App from './App';
+
+vi.mock('@/lib/api', async () => ({ api: (await import('@/test/fakeApi')).fakeApi }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useSession.setState(useSession.getInitialState(), true);
+});
+
+async function open(patch: Partial<AppState> = {}) {
+  setBackend(patch);
+  render(<App />);
+  await screen.findByRole('region', { name: 'Giọng' });
+}
+const change = (patch: Partial<AppState>) => act(() => emitState(patch));
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
+const slider = (name: string) => screen.getByRole<HTMLInputElement>('slider', { name });
+const options = (name: string) =>
+  within(screen.getByRole('combobox', { name }))
+    .getAllByRole('option')
+    .map((o) => o.textContent);
+
+describe('turning sound on and off', () => {
+  test('the button says what pressing it does', async () => {
+    await open();
+    fireEvent.click(button('Bật tiếng'));
+    await waitFor(() => expect(fakeApi.start).toHaveBeenCalledOnce());
+    change({ running: true, latencyMs: 14 });
+    await waitFor(() => expect(button('Tắt tiếng').getAttribute('aria-disabled')).not.toBe('true'));
+    fireEvent.click(button('Tắt tiếng'));
+    await waitFor(() => expect(fakeApi.stop).toHaveBeenCalledOnce());
+  });
+
+  test.each([
+    ['no microphone', { micId: null }],
+    ['no output', { outputId: null }],
+    ['an output that was unplugged', { outputId: 'gone' }],
+  ])('%s: disabled, with the reason', async (_, patch) => {
+    await open(patch);
+    expect(button('Bật tiếng').disabled).toBe(true);
+    expect(screen.getByText('Hãy chọn micro và loa')).toBeTruthy();
+  });
+
+  test('without VB-CABLE it cannot be turned on', async () => {
+    await open({ cableInstalled: false, notices: ['cableMissing'] });
+    expect(button('Bật tiếng').disabled).toBe(true);
+  });
+
+  test('sound can always be turned off, even when a device is gone', async () => {
+    await open({ running: true, micId: 'gone' });
+    expect(button('Tắt tiếng').disabled).toBe(false);
+  });
+
+  test('shows the estimated delay', async () => {
+    await open({ running: true, latencyMs: 14.3 });
+    expect(screen.getByText('Trễ ước tính 14 ms')).toBeTruthy();
+  });
+});
+
+describe('devices', () => {
+  test('forbidden devices are not offered and Bluetooth is marked', async () => {
+    await open();
+    expect(options('Micro')).toEqual(['Chọn micro…', 'Microphone (fifine Microphone)']);
+    expect(options('Loa')).toEqual([
+      'Chọn loa…',
+      'Speakers (High Definition Audio Device)',
+      'Headphones (Buds) (trễ cao)',
+    ]);
+  });
+
+  test('another output can be chosen while singing', async () => {
+    await open({ running: true });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Loa' }), { target: { value: 'buds' } });
+    await waitFor(() => expect(fakeApi.selectOutput).toHaveBeenCalledWith('buds'));
+  });
+
+  test('the speaker test uses the chosen output and is only for when sound is off', async () => {
+    await open();
+    fireEvent.click(button('Thử loa'));
+    await waitFor(() => expect(fakeApi.testOutput).toHaveBeenCalledWith('speakers'));
+    change({ running: true });
+    expect(button('Thử loa').disabled).toBe(true);
+  });
+});
+
+describe('faders', () => {
+  test('dragging updates the screen at once and sends the last value', async () => {
+    await open();
+    for (const value of ['1', '2', '3']) {
+      fireEvent.change(slider('Âm lượng giọng'), { target: { value } });
+    }
+    expect(slider('Âm lượng giọng').value).toBe('3');
+    await waitFor(() => expect(fakeApi.setParam).toHaveBeenLastCalledWith('voiceGain', 3));
+    expect(fakeApi.setParam).toHaveBeenCalledOnce();
+  });
+
+  test('double click goes back to the default', async () => {
+    await open({ params: { ...defaultParams(), echoTimeMs: 600 } });
+    fireEvent.doubleClick(slider('Echo: khoảng cách'));
+    expect(slider('Echo: khoảng cách').value).toBe('250');
+  });
+
+  test('faders are native sliders, so arrow keys work, with a readable value', async () => {
+    await open();
+    const s = slider('Nhạc: trầm');
+    expect([s.type, s.min, s.max, s.step]).toEqual(['range', '-12', '12', '0.5']);
+    fireEvent.change(s, { target: { value: '2.5' } });
+    expect(s.getAttribute('aria-valuetext')).toBe('+2,5');
+  });
+
+  test('switches send 0 or 1', async () => {
+    await open();
+    const gate = screen.getByRole('switch', { name: 'Lọc ồn' });
+    expect(gate.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(gate);
+    await waitFor(() => expect(fakeApi.setParam).toHaveBeenCalledWith('gateOn', 0));
+  });
+
+  test('the key moves in whole steps and stops at the end', async () => {
+    await open({ params: { ...defaultParams(), musicPitch: 5 } });
+    fireEvent.click(button('Nâng tông'));
+    await waitFor(() => expect(fakeApi.setParam).toHaveBeenCalledWith('musicPitch', 6));
+    expect(button('Nâng tông').disabled).toBe(true);
+    expect(button('Hạ tông').disabled).toBe(false);
+  });
+});
+
+describe('notices', () => {
+  const all: [Notice, RegExp, string?, (() => unknown)?][] = [
+    ['cableMissing', /VB-CABLE/, 'Mở trang tải', () => fakeApi.openLink.mock.calls],
+    ['defaultTaken', /giành/, 'Chuyển lại', () => fakeApi.reclaimDefault.mock.calls],
+    ['fxsoundRunning', /FxSound/],
+    ['deckstudioMic', /DeckStudio/],
+    ['noMusic', /nhạc/],
+    ['bluetooth', /Bluetooth/],
+    ['sharedFallback', /trễ hơn/],
+    ['micLost', /[Mm]icro/, 'Bật lại giọng', () => fakeApi.enableVoice.mock.calls],
+    ['outputLost', /[Ll]oa/],
+    ['howlDucked', /hú/],
+    ['policyFailed', /Windows/, 'Mở cài đặt âm thanh', () => fakeApi.openLink.mock.calls],
+    ['diskFull', /đầy/],
+    ['recordError', /thu/],
+  ];
+  const links: Partial<Record<Notice, string>> = {
+    cableMissing: 'cable',
+    policyFailed: 'sound-settings',
+  };
+
+  test.each(all)('%s has a sentence and the right button', async (notice, text, action, calls) => {
+    await open({ running: true, notices: [notice] });
+    const row = within(screen.getByRole('list', { name: 'Thông báo' })).getByRole('listitem');
+    expect(row.textContent).toMatch(text);
+    const actions = within(row)
+      .getAllByRole('button')
+      .map((b) => b.textContent || b.getAttribute('aria-label'));
+    expect(actions).toEqual(action ? [action, 'Ẩn thông báo'] : ['Ẩn thông báo']);
+    if (!action) return;
+    fireEvent.click(within(row).getByRole('button', { name: action }));
+    await waitFor(() => expect(calls!()).toEqual([links[notice] ? [links[notice]] : []]));
+  });
+
+  test('only the two most serious are open; the rest are one press away', async () => {
+    await open({ notices: ['bluetooth', 'fxsoundRunning', 'howlDucked', 'outputLost'] });
+    const rows = () =>
+      within(screen.getByRole('list', { name: 'Thông báo' })).getAllByRole('listitem');
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0]!.textContent).toMatch(/[Ll]oa/);
+    fireEvent.click(button('Xem thêm 2 thông báo'));
+    expect(rows()).toHaveLength(4);
+  });
+
+  test('a failed command is shown and can be put away', async () => {
+    fakeApi.start.mockRejectedValueOnce('Không mở được micro.');
+    await open();
+    fireEvent.click(button('Bật tiếng'));
+    expect(await screen.findByText('Không mở được micro.')).toBeTruthy();
+    fireEvent.click(button('Ẩn thông báo'));
+    expect(screen.queryByText('Không mở được micro.')).toBeNull();
+  });
+
+  test('voice that is off without a notice can still be turned back on', async () => {
+    await open({ running: true, voiceOn: false });
+    fireEvent.click(button('Bật lại giọng'));
+    await waitFor(() => expect(fakeApi.enableVoice).toHaveBeenCalled());
+  });
+});
+
+describe('presets', () => {
+  const karaoke = { echoMix: 0.35, reverbMix: 0.25, gateAmount: 0.3 };
+
+  test('choosing one moves the faders; a change by hand is marked', async () => {
+    await open();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Mẫu' }), {
+      target: { value: 'karaoke' },
+    });
+    await waitFor(() => expect(fakeApi.applyPreset).toHaveBeenCalledWith('karaoke'));
+    change({ presetId: 'karaoke', params: { ...defaultParams(), ...karaoke } });
+    expect(slider('Echo: độ lớn').value).toBe('0.35');
+    expect(slider('Vang: độ lớn').value).toBe('0.25');
+    expect(screen.queryByText('(đã chỉnh)')).toBeNull();
+
+    fireEvent.change(slider('Echo: độ lớn'), { target: { value: '0.6' } });
+    expect(screen.getByText('(đã chỉnh)')).toBeTruthy();
+    fakeApi.applyPreset.mockClear();
+    fireEvent.click(button('Về mẫu gốc'));
+    await waitFor(() => expect(fakeApi.applyPreset).toHaveBeenCalledWith('karaoke'));
+  });
+
+  test('rounding in the back end does not count as a change', async () => {
+    await open({ params: { ...defaultParams(), echoMix: 0.05000000074505806, reverbMix: 0.18 } });
+    expect(screen.queryByText('(đã chỉnh)')).toBeNull();
+  });
+
+  test('voice volume is not part of a preset', async () => {
+    await open();
+    fireEvent.change(slider('Âm lượng giọng'), { target: { value: '5' } });
+    expect(screen.queryByText('(đã chỉnh)')).toBeNull();
+  });
+
+  test('saving asks for a name and keeps the form open when it is refused', async () => {
+    await open();
+    fireEvent.click(button('Lưu mẫu'));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Tên mẫu' }), { target: { value: 'A' } });
+    fakeApi.savePreset.mockRejectedValueOnce('Đã có mẫu tên này.');
+    fireEvent.click(button('Lưu'));
+    expect(await screen.findByText('Đã có mẫu tên này.')).toBeTruthy();
+    fireEvent.click(button('Lưu'));
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    expect(fakeApi.savePreset).toHaveBeenCalledWith('A');
+  });
+
+  test('only own presets can be renamed or deleted, and deleting asks first', async () => {
+    await open();
+    expect(screen.queryByRole('button', { name: 'Đổi tên mẫu' })).toBeNull();
+    change({ presetId: 'mine' });
+    fireEvent.click(button('Đổi tên mẫu'));
+    const name = screen.getByRole<HTMLInputElement>('textbox', { name: 'Tên mẫu' });
+    expect(name.value).toBe('Của tôi');
+    fireEvent.change(name, { target: { value: 'Mới' } });
+    fireEvent.click(button('Lưu'));
+    await waitFor(() => expect(fakeApi.renamePreset).toHaveBeenCalledWith('mine', 'Mới'));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Xoá mẫu' }));
+    expect(fakeApi.deletePreset).not.toHaveBeenCalled();
+    fireEvent.click(button('Xoá'));
+    await waitFor(() => expect(fakeApi.deletePreset).toHaveBeenCalledWith('mine'));
+  });
+});
+
+describe('recording', () => {
+  test('only while running, with the elapsed time, then the folder', async () => {
+    await open();
+    expect(button('Thu âm').disabled).toBe(true);
+    change({ running: true });
+    fireEvent.click(button('Thu âm'));
+    await waitFor(() => expect(fakeApi.recordStart).toHaveBeenCalled());
+
+    change({ running: true, recording: { startedAt: Date.now() - 65_000, last: null } });
+    expect(button(/Dừng thu/).textContent).toContain('1:05');
+    fireEvent.click(button(/Dừng thu/));
+    await waitFor(() => expect(fakeApi.recordStop).toHaveBeenCalled());
+
+    const last = { folder: 'C:\\x', seconds: 65.4, dropped: 0 };
+    change({ running: true, recording: { startedAt: null, last } });
+    expect(screen.getByText('Đã thu 1:05')).toBeTruthy();
+    fireEvent.click(button('Mở thư mục'));
+    await waitFor(() => expect(fakeApi.openLink).toHaveBeenCalledWith('recordings'));
+  });
+
+  test('the elapsed time keeps counting', async () => {
+    await open({ running: true, recording: { startedAt: Date.now() - 1000, last: null } });
+    expect(button(/Dừng thu/).textContent).toContain('0:01');
+    await waitFor(() => expect(button(/Dừng thu/).textContent).toContain('0:02'), {
+      timeout: 2000,
+    });
+  });
+
+  test('says so when part of the take is missing', async () => {
+    const last = { folder: 'C:\\x', seconds: 5, dropped: 480 };
+    await open({ recording: { startedAt: null, last } });
+    expect(screen.getByText(/bị thiếu/)).toBeTruthy();
+  });
+});
+
+test('meters move without rendering React again', async () => {
+  setBackend({ running: true });
+  const commits = vi.fn();
+  const { container } = render(
+    <Profiler id="app" onRender={commits}>
+      <App />
+    </Profiler>,
+  );
+  await screen.findByRole('region', { name: 'Nhạc' });
+  const bar = container.querySelector<HTMLElement>('[data-meter="music"]')!;
+  const before = commits.mock.calls.length;
+  await waitFor(() => {
+    emitMeters({ music: 1 });
+    expect(Number(bar.style.getPropertyValue('--level'))).toBeGreaterThan(0.5);
+  });
+  expect(commits.mock.calls.length).toBe(before);
+});
+
+test('a failed first read offers to try again', async () => {
+  fakeApi.getState.mockRejectedValueOnce(new Error('no'));
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+  expect(await screen.findByRole('region', { name: 'Tổng' })).toBeTruthy();
+});
+
+test('with reduced motion the meters step instead of gliding', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  try {
+    setBackend({ running: true });
+    const { container } = render(<App />);
+    await screen.findByRole('region', { name: 'Nhạc' });
+    const bar = container.querySelector<HTMLElement>('[data-meter="music"]')!;
+    const shown: string[] = [];
+    const until = performance.now() + 700;
+    while (performance.now() < until) {
+      emitMeters({ music: Math.random() * 0.5 + 0.5 });
+      await new Promise((r) => setTimeout(r, 15));
+      const level = bar.style.getPropertyValue('--level');
+      if (level !== shown.at(-1)) shown.push(level);
+    }
+    expect(shown.length).toBeGreaterThan(1);
+    expect(shown.length).toBeLessThanOrEqual(4);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

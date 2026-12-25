@@ -1,0 +1,173 @@
+@import 'tailwindcss';
+
+/* An evening mixing desk: plum-black surfaces, and one tape colour per channel. */
+@theme static {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-desk: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
+
+  --color-desk: #18131b;
+  --color-panel: #231c27;
+  --color-raised: #322837;
+  --color-raised-hover: #3e3244;
+  --color-line: #45384b;
+  --color-groove: #110d13;
+  --color-ink: #f1e9ed;
+  --color-muted: #b6a7bb;
+
+  --color-voice: #f29a86;
+  --color-music: #74c7d3;
+  --color-master: #e9cb80;
+  --color-lit: #9be0ac;
+  --color-lit-ink: #10261a;
+  --color-warn: #f1b35c;
+  --color-danger: #ff7b7b;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-desk);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.4;
+  user-select: none;
+}
+
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  /* Browsers centre popovers; each one here sets its own corner. */
+  [popover] {
+    inset: auto;
+    margin: 0;
+  }
+}
+
+/* Native sliders drawn as fader caps in a groove. --from and --to are 0..1. */
+.fader {
+  --cap: 14px;
+  --a: calc(var(--from) * (100% - var(--cap)) + var(--cap) / 2);
+  --b: calc(var(--to) * (100% - var(--cap)) + var(--cap) / 2);
+  --along: to right;
+  appearance: none;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  border-radius: 4px;
+  touch-action: none;
+}
+
+.fader::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background:
+    linear-gradient(
+      var(--along),
+      transparent var(--a),
+      var(--tint) var(--a),
+      var(--tint) var(--b),
+      transparent var(--b)
+    ),
+    var(--color-groove);
+  box-shadow: 0 0 0 1px var(--color-line);
+}
+
+.fader::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--cap);
+  height: 22px;
+  margin-top: -8px;
+  border-radius: 3px;
+  background: linear-gradient(to right, transparent 6px, #2a2030 6px 8px, transparent 8px), #d9ccde;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.6);
+}
+
+.fader:hover::-webkit-slider-thumb,
+.fader:active::-webkit-slider-thumb {
+  background-color: #fff;
+}
+
+.fader-vertical {
+  --along: to top;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  position: absolute;
+  inset: 0;
+  width: 30px;
+  height: 100%;
+}
+
+.fader-vertical::-webkit-slider-runnable-track {
+  width: 6px;
+  height: 100%;
+}
+
+.fader-vertical::-webkit-slider-thumb {
+  width: 26px;
+  height: var(--cap);
+  margin: 0 0 0 -10px;
+  background: linear-gradient(transparent 6px, #2a2030 6px 8px, transparent 8px), #d9ccde;
+}
+
+/* Lamp segments: the whole scale is painted, and a cover hides what is above the level. */
+.meter {
+  --level: 0;
+  position: relative;
+  overflow: hidden;
+  border-radius: 2px;
+  background: linear-gradient(
+    to top,
+    var(--tint) 0 78%,
+    var(--color-warn) 78% 93%,
+    var(--color-danger) 93%
+  );
+  mask: repeating-linear-gradient(to top, #000 0 4px, transparent 4px 6px);
+}
+
+.meter::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-groove) 86%, var(--tint));
+  transform: scaleY(calc(1 - var(--level)));
+  transform-origin: top;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  button,
+  select {
+    transition:
+      background-color 120ms,
+      border-color 120ms,
+      color 120ms;
+  }
+
+  .recording-dot {
+    animation: recording 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes recording {
+  50% {
+    opacity: 0.35;
+  }
+}
