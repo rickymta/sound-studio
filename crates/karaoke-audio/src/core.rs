@@ -57,10 +57,6 @@ pub struct Meters {
 }
 
 pub(crate) struct Shared {
-    /// The volume of CABLE Input. While singing it is the default speaker, so this is what the
-    /// volume keys change. VB-CABLE itself ignores it (measured, see docs/latency.md), so it is
-    /// applied here, to voice and music alike.
-    pub windows_volume: AtomicF32,
     /// The output's own Windows volume where Windows itself does not apply it, else 1.
     pub output_volume: AtomicF32,
     /// 1 to play, 0 to fade out before the output closes.
@@ -72,7 +68,6 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn new() -> Self {
         Self {
-            windows_volume: AtomicF32::new(1.0),
             output_volume: AtomicF32::new(1.0),
             playing: AtomicF32::new(0.0),
             underruns: AtomicU64::new(0),
@@ -335,7 +330,7 @@ impl Core {
         mic_peak.raise(mic);
         music_in_peak.raise(music);
 
-        let volume = self.shared.windows_volume.get() * self.shared.output_volume.get();
+        let volume = self.shared.output_volume.get();
         let buses = MixBuses {
             mic,
             music,
@@ -575,14 +570,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_volume_acts_on_everything_and_mute_is_silent() {
+    fn output_volume_acts_on_everything_and_mute_is_silent() {
         let mut rig = rig();
         rig.resume(0);
         rig.run(60, 0.0, 0.5);
-        rig.shared.windows_volume.set(0.5);
+        rig.shared.output_volume.set(0.5);
         let out = rig.run(60, 0.0, 0.5);
         assert!((out[out.len() - 1] - 0.25).abs() < 0.01);
-        rig.shared.windows_volume.set(0.0);
+        rig.shared.output_volume.set(0.0);
         let out = rig.run(60, 0.3, 0.5);
         assert_eq!(out[out.len() - 1], 0.0);
     }
@@ -659,7 +654,7 @@ mod tests {
     fn recording_ignores_the_speaker_volume_and_keeps_gaps() {
         let dir = tempfile::tempdir().unwrap();
         let mut rig = rig();
-        rig.shared.windows_volume.set(0.1);
+        rig.shared.output_volume.set(0.1);
         rig.resume(0);
         rig.run(60, 0.0, 0.5);
         let (recorder, tap) = Recorder::start(dir.path()).unwrap();

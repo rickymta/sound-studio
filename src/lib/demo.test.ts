@@ -42,14 +42,14 @@ test('meters move only while running', async () => {
   expect(seen).toHaveLength(count);
 });
 
-test('each output remembers its own master level', async () => {
+test('each output has its own volume', async () => {
   const api = createDemo();
   await settle(api.selectOutput('speakers-hd'));
-  await settle(api.setParam('masterGain', -15));
+  await settle(api.setOutputVolume(0.7));
   await settle(api.selectOutput('razer-game'));
-  expect((await settle(api.getState())).params.masterGain).toBe(-6);
+  expect((await settle(api.getState())).outputVolume).toBe(0.2);
   await settle(api.selectOutput('speakers-hd'));
-  expect((await settle(api.getState())).params.masterGain).toBe(-15);
+  expect((await settle(api.getState())).outputVolume).toBe(0.7);
 });
 
 test('a taken or empty preset name is refused in Vietnamese', async () => {
@@ -95,7 +95,7 @@ test('listening needs no microphone and has its own music volume', async () => {
   await settle(api.start());
   const s = await settle(api.getState());
   expect(s).toMatchObject({ running: true, voiceOn: false, latencyMs: null });
-  expect(s.params).toMatchObject({ musicGain: 0, musicBoost: 5, masterGain: 0 });
+  expect(s.params).toMatchObject({ musicGain: 0, musicBoost: 5 });
   await settle(api.setMode('sing'));
   expect((await settle(api.getState())).params.musicGain).toBe(-8);
 });

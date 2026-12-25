@@ -16,10 +16,11 @@ struct World {
     no_guard: bool,
     fail_restore: bool,
     guard_dead: bool,
-    windows_gain: f32,
     taken: bool,
     stolen: bool,
-    level: Level,
+    levels: std::collections::BTreeMap<String, Level>,
+    /// The volume of the cable cannot be set.
+    cable_stuck: bool,
     rivals: Rivals,
     params: Option<Arc<ParamStore>>,
 }
@@ -70,18 +71,15 @@ impl Sound for FakeSound {
         say(&self.0, "play");
     }
     fn close_output(&mut self) {
-        let mut world = self.0.lock().unwrap();
-        let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
-        world.log.push(format!("close at {gain}"));
+        say(&self.0, "close");
     }
     fn open_output(&mut self, id: &str, shared: bool) -> Result<(), AudioError> {
         let mut world = self.0.lock().unwrap();
         if world.fail_output {
             return Err(AudioError::DeviceGone);
         }
-        let gain = world.params.as_ref().unwrap().get(ParamId::MasterGain);
         let shared = if shared { " shared" } else { "" };
-        world.log.push(format!("open {id} at {gain}{shared}"));
+        world.log.push(format!("open {id}{shared}"));
         Ok(())
     }
     fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError> {
@@ -108,7 +106,6 @@ impl Sound for FakeSound {
             latency_ms: Some(20.84),
             slow: false,
             underruns: 0,
-            windows_gain: self.0.lock().unwrap().windows_gain,
         }
     }
     fn record_start(&mut self, dir: &Path) -> Result<PathBuf, RecordError> {
@@ -130,11 +127,16 @@ impl Sound for FakeSound {
 }
 
 impl Routing for FakeRouting {
-    fn level(&self) -> Option<Level> {
-        let world = self.0.lock().unwrap();
-        world.taken.then_some(world.level)
+    fn level(&self, id: &str) -> Option<Level> {
+        self.0.lock().unwrap().levels.get(id).copied()
     }
-    fn take(&mut self, cable: &str, fallback: &str, level: Level) -> Result<(), TakeError> {
+    fn set_level(&mut self, id: &str, level: Level) {
+        let mut world = self.0.lock().unwrap();
+        if id != "cable-in" || !world.cable_stuck {
+            world.levels.insert(id.into(), level);
+        }
+    }
+    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
         assert_eq!(cable, "cable-in");
         let mut world = self.0.lock().unwrap();
         if world.no_guard {
@@ -144,7 +146,6 @@ impl Routing for FakeRouting {
             return Err(TakeError::Refused);
         }
         world.taken = true;
-        world.level = level;
         world.log.push(format!("take {fallback}"));
         Ok(())
     }
@@ -214,7 +215,13 @@ struct Rig {
 
 fn rig_with(devices: Vec<DeviceInfo>, dir: TempDir) -> Rig {
     let world = Shared::default();
-    world.lock().unwrap().windows_gain = 1.0;
+    for (id, volume) in [("speakers", 0.2), ("headset", 0.6), ("cable-in", 1.0)] {
+        let level = Level {
+            volume,
+            mute: false,
+        };
+        world.lock().unwrap().levels.insert(id.into(), level);
+    }
     let session = Session::new(
         Box::new(FakeAudio(world.clone(), devices)),
         Box::new(FakeRouting(world.clone())),
@@ -334,7 +341,7 @@ fn losing_the_cable_is_explained() {
 }
 
 #[test]
-fn a_suggested_output_starts_quietly() {
+fn a_suggested_output_starts_with_the_howl_guard() {
     let list = Arc::new(Mutex::new(vec![device(
         "fx",
         Direction::Render,
@@ -366,14 +373,12 @@ fn a_suggested_output_starts_quietly() {
     );
     assert_eq!(session.state().output_id, None);
     let params = session.params();
-    params.set(ParamId::MasterGain, 0.0);
     params.set(ParamId::AntiHowlOn, 0.0);
     let mut speakers = device("speakers", Direction::Render, DeviceKind::Normal);
     speakers.is_default = true;
     list.lock().unwrap().push(speakers);
     session.refresh_devices();
     assert_eq!(session.state().output_id.as_deref(), Some("speakers"));
-    assert_eq!(params.get(ParamId::MasterGain), -6.0);
     assert!(params.is_on(ParamId::AntiHowlOn));
 }
 
@@ -467,29 +472,87 @@ fn output_lost() {
 }
 
 #[test]
-fn per_device_master() {
+fn each_output_has_its_own_howl_guard() {
     let mut rig = rig();
     let params = rig.session.params();
-    params.set(ParamId::MasterGain, -5.0);
     params.set(ParamId::AntiHowlOn, 0.0);
     rig.session.start().unwrap();
     rig.log();
-    // The old one closes at its own level, the new one opens at its own.
     rig.session.select_output("headset").unwrap();
-    assert_eq!(
-        rig.log(),
-        ["close at -5", "open headset at -6", "fallback headset"]
-    );
+    assert_eq!(rig.log(), ["close", "open headset", "fallback headset"]);
     assert!(params.is_on(ParamId::AntiHowlOn));
-    params.set(ParamId::MasterGain, -30.0);
     rig.session.select_output("speakers").unwrap();
-    assert_eq!(params.get(ParamId::MasterGain), -5.0);
     assert!(!params.is_on(ParamId::AntiHowlOn));
-
     let mut rig = rig.reopen();
-    assert_eq!(rig.session.params().get(ParamId::MasterGain), -5.0);
+    assert!(!rig.session.params().is_on(ParamId::AntiHowlOn));
     rig.session.select_output("headset").unwrap();
-    assert_eq!(rig.session.params().get(ParamId::MasterGain), -30.0);
+    assert!(rig.session.params().is_on(ParamId::AntiHowlOn));
+}
+
+impl Rig {
+    fn volume(&self, id: &str) -> f32 {
+        self.world.lock().unwrap().levels[id].heard()
+    }
+    fn set_volume(&self, id: &str, volume: f32, mute: bool) {
+        let level = Level { volume, mute };
+        self.world.lock().unwrap().levels.insert(id.into(), level);
+    }
+}
+
+/// The user had Windows at 20 % and expects the same loudness from the app at 20.
+#[test]
+fn there_is_only_one_volume() {
+    let mut rig = rig();
+    let now = Instant::now();
+    rig.session.start().unwrap();
+    // Turning on changes nothing about the output, and the keys start from the same number.
+    rig.session.tick(now);
+    assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.2, 0.2));
+    assert_eq!(rig.session.state().output_volume, Some(0.2));
+    assert_eq!(rig.session.params().get(ParamId::MasterGain), 0.0);
+    // The fader.
+    assert_eq!(rig.session.set_output_volume(0.5), Ok(0.5));
+    assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.5, 0.5));
+    // The keys, also mute.
+    rig.set_volume("cable-in", 0.3, false);
+    rig.session.tick(now);
+    assert_eq!(rig.volume("speakers"), 0.3);
+    rig.set_volume("cable-in", 0.3, true);
+    rig.session.tick(now);
+    assert_eq!(rig.volume("speakers"), 0.0);
+    assert!(rig.has(Notice::TooQuiet));
+    assert_eq!(rig.session.set_output_volume(0.4), Ok(0.4));
+    // The mixer of Windows.
+    rig.set_volume("speakers", 0.25, false);
+    rig.session.tick(now);
+    assert_eq!(rig.volume("cable-in"), 0.25);
+    // Another output comes with its own volume.
+    rig.session.select_output("headset").unwrap();
+    rig.session.tick(now);
+    assert_eq!((rig.volume("headset"), rig.volume("cable-in")), (0.6, 0.6));
+    assert_eq!(rig.volume("speakers"), 0.25);
+}
+
+/// The cable usually stands at 100 %; at that level a headset can hurt.
+#[test]
+fn the_level_of_the_cable_never_jumps_to_the_output() {
+    let mut rig = rig();
+    rig.world.lock().unwrap().cable_stuck = true;
+    rig.session.start().unwrap();
+    for s in 0..5 {
+        rig.session.tick(Instant::now() + Duration::from_secs(s));
+    }
+    rig.session.set_output_volume(0.3).unwrap();
+    rig.session.tick(Instant::now());
+    assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.3, 1.0));
+}
+
+#[test]
+fn with_sound_off_the_cable_is_left_alone() {
+    let mut rig = rig();
+    rig.session.set_output_volume(0.5).unwrap();
+    rig.session.tick(Instant::now());
+    assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.5, 1.0));
 }
 
 #[test]
@@ -556,16 +619,14 @@ fn warnings_while_singing() {
     assert!(!rig.has(Notice::HowlDucked));
 }
 
-/// The first real try: Windows at 20 % (−24 dB) and the app's own volume on top of it.
 #[test]
 fn too_quiet_to_hear_is_said() {
     let mut rig = rig();
-    rig.world.lock().unwrap().windows_gain = 0.06;
-    rig.session.params().set(ParamId::MasterGain, -20.0);
+    rig.session.set_output_volume(0.02).unwrap();
     assert!(!rig.has(Notice::TooQuiet));
     rig.session.start().unwrap();
     assert!(rig.has(Notice::TooQuiet));
-    rig.session.params().set(ParamId::MasterGain, 0.0);
+    rig.session.set_output_volume(0.2).unwrap();
     assert!(!rig.has(Notice::TooQuiet));
 }
 
@@ -722,8 +783,8 @@ fn the_mode_can_change_while_sound_is_on() {
         rig.log(),
         [
             "mic off",
-            "close at -6",
-            "open speakers at 0 shared",
+            "close",
+            "open speakers shared",
             "fallback speakers"
         ]
     );
@@ -735,12 +796,7 @@ fn the_mode_can_change_while_sound_is_on() {
     rig.session.set_mode(Mode::Sing).unwrap();
     assert_eq!(
         rig.log(),
-        [
-            "mic mic",
-            "close at 0",
-            "open speakers at -6",
-            "fallback speakers"
-        ]
+        ["mic mic", "close", "open speakers", "fallback speakers"]
     );
     assert!(rig.session.state().voice_on);
     // With a shared output anyway there is no gap.
@@ -755,18 +811,17 @@ fn each_mode_remembers_how_loud_the_music_is() {
     let mut rig = rig();
     let loudness = |rig: &Rig| {
         let p = rig.session.params();
-        [ParamId::MusicGain, ParamId::MusicBoost, ParamId::MasterGain].map(|id| p.get(id))
+        [ParamId::MusicGain, ParamId::MusicBoost].map(|id| p.get(id))
     };
     rig.session.params().set(ParamId::MusicGain, -10.0);
     rig.session.set_mode(Mode::Listen).unwrap();
-    assert_eq!(loudness(&rig), [0.0, 5.0, 0.0]);
+    assert_eq!(loudness(&rig), [0.0, 5.0]);
     rig.session.params().set(ParamId::MusicBoost, 6.0);
-    rig.session.params().set(ParamId::MasterGain, 2.0);
     let mut rig = rig.reopen();
     assert_eq!(rig.session.state().mode, Mode::Listen);
-    assert_eq!(loudness(&rig), [0.0, 6.0, 2.0]);
+    assert_eq!(loudness(&rig), [0.0, 6.0]);
     rig.session.set_mode(Mode::Sing).unwrap();
-    assert_eq!(loudness(&rig), [-10.0, 0.0, -6.0]);
+    assert_eq!(loudness(&rig), [-10.0, 0.0]);
 }
 
 #[test]
@@ -856,37 +911,18 @@ fn music_presets_are_kept_apart_from_voice_presets() {
 #[test]
 fn listening_never_comes_back_louder_than_it_was() {
     let mut rig = rig();
-    let set = |rig: &Rig, volume, mute| rig.world.lock().unwrap().level = Level { volume, mute };
-    let level = |rig: &Rig| {
-        let level = rig.world.lock().unwrap().level;
-        (level.volume, level.mute)
-    };
     let now = Instant::now();
     rig.session.set_mode(Mode::Listen).unwrap();
     rig.session.start().unwrap();
-    assert_eq!(level(&rig), (1.0, false));
-    set(&rig, 0.2, true);
+    rig.set_volume("cable-in", 0.1, true);
+    rig.session.tick(now);
     rig.session.on_sleep();
+    // Giving the speaker back also gives the cable its old volume.
+    rig.set_volume("cable-in", 1.0, false);
     rig.session.on_wake(now);
-    rig.session.tick(now);
-    assert!(rig.session.state().running);
-    assert_eq!(level(&rig), (0.2, true));
-    // Also after sign-in, even when the app was simply killed.
-    set(&rig, 0.3, false);
     rig.session.tick(now + Duration::from_secs(2));
-    let mut rig = rig.reopen();
-    rig.session.listen_when_ready(now);
-    rig.session.tick(now);
-    assert_eq!(level(&rig), (0.3, false));
-    // Turned on by hand it is never mute, and a singer starts from the top.
-    set(&rig, 0.3, true);
-    rig.session.stop();
-    rig.session.start().unwrap();
-    assert_eq!(level(&rig), (0.3, false));
-    rig.session.stop();
-    rig.session.set_mode(Mode::Sing).unwrap();
-    rig.session.start().unwrap();
-    assert_eq!(level(&rig), (1.0, false));
+    assert!(rig.session.state().running);
+    assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.0, 0.0));
 }
 
 #[test]

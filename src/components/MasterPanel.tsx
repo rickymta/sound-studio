@@ -10,13 +10,7 @@ export function MasterPanel({ className }: { className?: string }) {
   const alwaysShared = useSession((s) => s.app!.alwaysShared);
   const run = useSession((s) => s.run);
   return (
-    <Panel
-      title="Tổng"
-      channel="master"
-      gain="masterGain"
-      gainLabel="Âm lượng tổng"
-      className={className}
-    >
+    <Panel title="Tổng" channel="master" gainLabel="Âm lượng tổng" className={className}>
       <div className="grid h-full grid-cols-2 content-center gap-x-4 gap-y-2.5">
         <Option
           label="Chống hú"

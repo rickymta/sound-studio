@@ -59,8 +59,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   tooQuiet: {
     tone: 'warn',
-    text: 'Tiếng ra đang quá nhỏ nên khó nghe thấy giọng. Hãy kéo Tổng lên, hoặc tăng âm lượng của loa này trong Windows.',
-    action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
+    text: 'Tiếng ra đang quá nhỏ nên khó nghe thấy giọng. Hãy kéo Tổng lên, hoặc bấm phím tăng âm lượng.',
   },
   noMusic: {
     tone: 'info',

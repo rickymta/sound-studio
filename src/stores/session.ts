@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import { clampParam } from '@/lib/params';
-import { createParamSender } from '@/lib/paramSender';
+import { createParamSender, type ControlKey } from '@/lib/paramSender';
 import type { Api, AppState, Notice, ParamKey } from '@/lib/types';
 
 interface RunOptions {
@@ -30,6 +30,7 @@ interface Session {
   start(): Promise<void>;
   stop(): Promise<void>;
   setParam(key: ParamKey, value: number): void;
+  setOutputVolume(value: number): void;
   hideNotice(notice: Notice): void;
   clearError(): void;
 }
@@ -45,11 +46,17 @@ export const useSession = create<Session>()((set, get) => {
   /** Counts states received, to recognise a read that is older than an event. */
   let received = 0;
 
-  const store = (key: ParamKey, value: number) =>
-    set(({ app }) => ({ app: app && { ...app, params: { ...app.params, [key]: value } } }));
+  /** The state with some controls where the user has put them. */
+  function moved(app: AppState, values: Partial<Record<ControlKey, number>>): AppState {
+    const { outputVolume = app.outputVolume, ...params } = values;
+    return { ...app, outputVolume, params: { ...app.params, ...params } };
+  }
+  const store = (key: ControlKey, value: number) =>
+    set(({ app }) => ({ app: app && moved(app, { [key]: value }) }));
 
   const sender = createParamSender({
-    send: (key, value) => api.setParam(key, value),
+    send: (key, value) =>
+      key === 'outputVolume' ? api.setOutputVolume(value) : api.setParam(key, value),
     onStored: store,
     onError: (error) => {
       set({ error: sentence(error) });
@@ -60,7 +67,7 @@ export const useSession = create<Session>()((set, get) => {
   function receive(app: AppState) {
     received += 1;
     set(({ hidden }) => ({
-      app: { ...app, params: { ...app.params, ...sender.unsettled() } },
+      app: moved(app, sender.unsettled()),
       failed: false,
       hidden: hidden.filter((n) => app.notices.includes(n)),
     }));
@@ -113,6 +120,10 @@ export const useSession = create<Session>()((set, get) => {
       const limited = clampParam(key, value);
       store(key, limited);
       sender.push(key, limited);
+    },
+    setOutputVolume(value) {
+      store('outputVolume', value);
+      sender.push('outputVolume', value);
     },
     hideNotice: (notice) => set(({ hidden }) => ({ hidden: [...hidden, notice] })),
     clearError: () => set({ error: null }),

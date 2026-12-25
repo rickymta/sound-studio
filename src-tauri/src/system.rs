@@ -125,8 +125,6 @@ pub struct RealRouting {
     router: Router<WindowsEndpoints>,
     guard_exe: PathBuf,
     guard: Option<Child>,
-    /// The cable, while it is the default speaker.
-    taken: Option<String>,
 }
 
 impl RealRouting {
@@ -139,7 +137,6 @@ impl RealRouting {
             router: Router::new(WindowsEndpoints, state_file()),
             guard_exe: beside_app,
             guard: None,
-            taken: None,
         }
     }
 
@@ -174,7 +171,7 @@ impl RealRouting {
 }
 
 impl Routing for RealRouting {
-    fn take(&mut self, cable: &str, fallback: &str, level: Level) -> Result<(), TakeError> {
+    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
         if !self.guard_exe.is_file() || arm_runonce(&self.guard_exe).is_err() {
             return Err(TakeError::NoGuard);
         }
@@ -186,18 +183,19 @@ impl Routing for RealRouting {
             let _ = self.restore();
             return Err(TakeError::Refused);
         }
-        let _ = WindowsEndpoints.set_volume(cable, level.volume, level.mute);
-        self.taken = Some(cable.to_owned());
         Ok(())
     }
 
-    fn level(&self) -> Option<Level> {
-        let (volume, mute) = WindowsEndpoints.volume(self.taken.as_ref()?)?;
+    fn level(&self, id: &str) -> Option<Level> {
+        let (volume, mute) = WindowsEndpoints.volume(id)?;
         Some(Level { volume, mute })
     }
 
+    fn set_level(&mut self, id: &str, level: Level) {
+        let _ = WindowsEndpoints.set_volume(id, level.volume, level.mute);
+    }
+
     fn restore(&mut self) -> Result<(), String> {
-        self.taken = None;
         // On an error the guard and the entry at sign-in stay, as further chances.
         self.router.restore().map_err(|e| e.to_string())?;
         self.dismiss_guard();

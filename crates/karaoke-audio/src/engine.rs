@@ -20,7 +20,7 @@ use crate::devices::{
 };
 use crate::recorder::{RecordError, RecordResult, Recorder};
 use crate::stream::{ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_render};
-use crate::volume::{ALL, VolumeFollow, follow_volume, missing_when_exclusive};
+use crate::volume::{VolumeFollow, follow_volume, missing_when_exclusive};
 
 /// Music may wait longer than the voice: nobody notices, and it hides hiccups of other apps.
 const MUSIC_BUFFER_MS: u32 = 20;
@@ -56,8 +56,6 @@ pub struct EngineStatus {
     /// A device is shared with other apps although it is too slow for singing that way.
     pub slow: bool,
     pub underruns: u64,
-    /// The Windows volumes the app applies itself, linear, 0 to 1.
-    pub windows_gain: f32,
 }
 
 /// The two ends of VB-CABLE.
@@ -192,7 +190,6 @@ pub struct Engine {
     silent_since: Instant,
     recorder: Option<Recorder>,
     recording_failed: bool,
-    _volume: VolumeFollow,
 }
 
 impl Engine {
@@ -211,7 +208,6 @@ impl Engine {
         let (sender, lost) = mpsc::channel();
         let mut reports = Reports { sender, next: 0 };
         let shared = Arc::new(Shared::new());
-        let volume = follow_volume(&cable.input_id, ALL, shared.clone(), |s| &s.windows_volume)?;
 
         let (mic_stream, mic_input) = match mic {
             Some(mic) => {
@@ -248,7 +244,6 @@ impl Engine {
             silent_since: Instant::now(),
             recorder: None,
             recording_failed: false,
-            _volume: volume,
         };
         engine.connect_output(&config.output_id, config.always_shared)?;
         Ok(engine)
@@ -396,7 +391,6 @@ impl Engine {
             latency_ms: mic.zip(output).map(|(m, o)| estimate_ms(m, o)),
             slow: output.is_some_and(is_slow) || mic.is_some_and(is_slow),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
-            windows_gain: self.shared.windows_volume.get() * self.shared.output_volume.get(),
         }
     }
 

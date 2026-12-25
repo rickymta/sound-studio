@@ -17,23 +17,16 @@ const VERSION: u32 = 1;
 
 pub type Values = BTreeMap<String, f32>;
 
-/// What belongs to one output: loud enough for a headset can be far too loud for speakers.
+/// What belongs to one output. Its volume is kept by Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutputSettings {
-    pub master_gain: f32,
-    /// The same for listening, where the app should not be quieter than Windows alone.
-    pub listening_gain: f32,
     pub anti_howl: bool,
 }
 
 impl Default for OutputSettings {
     fn default() -> Self {
-        Self {
-            master_gain: specs()[ParamId::MasterGain as usize].default,
-            listening_gain: 0.0,
-            anti_howl: true,
-        }
+        Self { anti_howl: true }
     }
 }
 
@@ -46,19 +39,21 @@ pub enum Mode {
     Sing,
 }
 
-/// The volume Windows shows, 0 to 1, as the volume keys set it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// The volume Windows has for a device, 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Level {
     pub volume: f32,
     pub mute: bool,
 }
 
-impl Default for Level {
-    fn default() -> Self {
-        Self {
-            volume: 1.0,
-            mute: false,
-        }
+impl Level {
+    pub fn heard(self) -> f32 {
+        if self.mute { 0.0 } else { self.volume }
+    }
+
+    /// More than the rounding of a driver.
+    pub fn differs(self, other: Self) -> bool {
+        self.mute != other.mute || (self.volume - other.volume).abs() > 0.004
     }
 }
 
@@ -83,7 +78,6 @@ pub struct Settings {
     /// The music loudness of the mode that is not chosen now; that of the other is in `params`.
     pub listening: MusicLoudness,
     pub singing: MusicLoudness,
-    pub listening_level: Level,
     pub params: Values,
     /// By device id.
     pub outputs: BTreeMap<String, OutputSettings>,
@@ -107,7 +101,6 @@ impl Default for Settings {
                 gain: specs()[ParamId::MusicGain as usize].default,
                 boost: specs()[ParamId::MusicBoost as usize].default,
             },
-            listening_level: Level::default(),
             params: Values::new(),
             outputs: BTreeMap::new(),
         }
@@ -509,7 +502,7 @@ mod tests {
             }
             apply(&params, &preset);
         }
-        assert_eq!(params.get(ParamId::MasterGain), -6.0);
+        assert_eq!(params.get(ParamId::MasterGain), 0.0);
         assert_eq!(params.get(ParamId::MusicGain), -8.0);
         assert_eq!(params.get(ParamId::MusicBoost), 0.0);
         assert_eq!(params.get(ParamId::VoiceGain), 6.0);

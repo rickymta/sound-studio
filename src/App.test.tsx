@@ -300,13 +300,26 @@ describe('listening', () => {
     expect(screen.queryByRole('button', { name: 'Bật lại giọng' })).toBeNull();
   });
 
+  test('the master fader is the volume of the output in Windows', async () => {
+    await open({ outputVolume: 0.2 });
+    const master = () => slider('Âm lượng tổng');
+    expect(master().value).toBe('20');
+    fireEvent.change(master(), { target: { value: '35' } });
+    expect(master().value).toBe('35');
+    await waitFor(() => expect(fakeApi.setOutputVolume).toHaveBeenCalledWith(0.35));
+    // The volume keys.
+    change({ outputVolume: 0.5 });
+    expect(master().value).toBe('50');
+    change({ outputVolume: null });
+    expect(master().disabled).toBe(true);
+  });
+
   test('double click goes back to the music volume for listening', async () => {
     await open({ mode: 'listen' });
     fireEvent.doubleClick(slider('Âm lượng nhạc'));
     fireEvent.doubleClick(slider('Mạnh mẽ'));
-    fireEvent.doubleClick(slider('Âm lượng tổng'));
-    const values = ['Âm lượng nhạc', 'Mạnh mẽ', 'Âm lượng tổng'].map((n) => slider(n).value);
-    expect(values).toEqual(['0', '5', '0']);
+    const values = ['Âm lượng nhạc', 'Mạnh mẽ'].map((n) => slider(n).value);
+    expect(values).toEqual(['0', '5']);
   });
 
   test('the mode can be changed while sound is on', async () => {

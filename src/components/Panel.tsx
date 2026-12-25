@@ -2,13 +2,14 @@ import type { CSSProperties, ReactNode } from 'react';
 import type { ParamKey } from '@/lib/types';
 import { useSession } from '@/stores/session';
 import { Switch } from './controls';
-import { Fader } from './Fader';
+import { Fader, OutputVolume } from './Fader';
 import { Meter } from './Meter';
 
 interface PanelProps {
   title: string;
   channel: 'voice' | 'music' | 'master';
-  gain: ParamKey;
+  /** Left out for the volume of the output itself. */
+  gain?: ParamKey;
   gainLabel: string;
   aside?: ReactNode;
   /** Nothing in here has an effect right now. */
@@ -34,7 +35,11 @@ export function Panel(props: PanelProps) {
       </header>
       <div className={`flex min-h-0 flex-1 gap-4 px-3 pb-3 ${dimmed ? 'opacity-45' : ''}`}>
         <div className="flex shrink-0 gap-1.5 rounded-md bg-groove/50 px-2 py-2">
-          <Fader param={gain} label={gainLabel} caption="Âm lượng" vertical />
+          {gain ? (
+            <Fader param={gain} label={gainLabel} caption="Âm lượng" vertical />
+          ) : (
+            <OutputVolume label={gainLabel} caption="Âm lượng" />
+          )}
           <Meter channel={channel} className="w-2.5" />
         </div>
         <div className="min-w-0 flex-1">{children}</div>

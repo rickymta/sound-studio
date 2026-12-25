@@ -1,9 +1,8 @@
-import { createParamSender } from './paramSender';
-import type { ParamKey } from './types';
+import { createParamSender, type ControlKey } from './paramSender';
 
 /** A back end whose answers the test releases one by one. */
 function setup() {
-  const sent: [ParamKey, number][] = [];
+  const sent: [ControlKey, number][] = [];
   const release: ((stored?: number) => void)[] = [];
   const onStored = vi.fn();
   const onError = vi.fn();

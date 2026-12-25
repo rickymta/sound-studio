@@ -79,12 +79,12 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   duckOn: toggle(0),
   duckSensitivity: percent(0.5),
   musicPitch: { min: -6, max: 6, initial: 0, step: 1, unit: 'signed' },
-  masterGain: level(6, -6),
+  masterGain: level(6, 0),
   antiHowlOn: toggle(1),
 };
 
 /** Where these start when only listening; see `Settings` in src-tauri/src/store.rs. */
-export const LISTENING = { musicGain: 0, musicBoost: 5, masterGain: 0 };
+export const LISTENING = { musicGain: 0, musicBoost: 5 };
 
 export function initialValue(key: ParamKey, mode: Mode): number {
   const listening: Partial<Params> = mode === 'listen' ? LISTENING : {};

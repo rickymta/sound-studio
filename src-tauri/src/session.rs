@@ -11,12 +11,12 @@ use karaoke_audio::engine::{
     EngineConfig, EngineEvent, EngineStatus, Meters, check_mic, check_output, find_cable,
 };
 use karaoke_audio::recorder::{RecordError, RecordResult};
-use karaoke_dsp::params::{ParamId, ParamStore, by_key, db_to_gain};
+use karaoke_dsp::params::{ParamId, ParamStore, by_key};
 use serde::Serialize;
 
 use crate::store::{
-    Level, Mode, MusicLoudness, Preset, PresetKind, Settings, Store, Values, all_values, apply,
-    builtin_presets, capture,
+    Level, Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values,
+    all_values, apply, builtin_presets, capture,
 };
 
 /// The error is a sentence for the user.
@@ -63,11 +63,11 @@ pub enum TakeError {
 }
 
 pub trait Routing: Send {
-    /// Makes the cable the default speaker, with its volume at `level`; `fallback` is for when
-    /// the old one is gone later.
-    fn take(&mut self, cable: &str, fallback: &str, level: Level) -> Result<(), TakeError>;
-    /// Where the volume keys have put the cable. `None` when it is not taken.
-    fn level(&self) -> Option<Level>;
+    /// Makes the cable the default speaker; `fallback` is for when the old one is gone later.
+    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError>;
+    /// The volume Windows has for a device.
+    fn level(&self, id: &str) -> Option<Level>;
+    fn set_level(&mut self, id: &str, level: Level);
     /// Gives the default speaker back. Harmless when it was not taken.
     fn restore(&mut self) -> Result<(), String>;
     /// False when nobody would give the speaker back after a crash and that cannot be mended.
@@ -122,6 +122,8 @@ pub struct AppState {
     pub voice_on: bool,
     pub mic_id: Option<String>,
     pub output_id: Option<String>,
+    /// What Windows has for the output, 0 to 1; 0 when it is mute.
+    pub output_volume: Option<f32>,
     pub devices: Vec<DeviceInfo>,
     pub params: Values,
     pub presets: Vec<Preset>,
@@ -159,8 +161,8 @@ const DEVICES_APPEAR: Duration = Duration::from_secs(60);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// −60 dBFS; an idle cable gives exact silence.
 const MUSIC_FLOOR: f32 = 0.001;
-/// −30 dB for all volumes together: a voice disappears long before the music does.
-const QUIET: f32 = 0.0316;
+/// A voice disappears long before the music does.
+const QUIET: f32 = 0.05;
 
 pub struct Session {
     audio: Box<dyn Audio>,
@@ -174,6 +176,11 @@ pub struct Session {
     devices: Vec<DeviceInfo>,
     recordings_dir: PathBuf,
     sound: Option<Box<dyn Sound>>,
+    /// The volume of the output. While sound is on the cable has the same, because that is
+    /// where the volume keys go.
+    level: Option<Level>,
+    /// Where the cable was last seen.
+    keys: Option<Level>,
     voice_on: bool,
     trouble: Trouble,
     recording: Recording,
@@ -216,6 +223,8 @@ impl Session {
             devices: Vec::new(),
             recordings_dir,
             sound: None,
+            level: None,
+            keys: None,
             voice_on: false,
             trouble: Trouble::default(),
             recording: Recording::default(),
@@ -248,9 +257,9 @@ impl Session {
         }
         if self.settings.output_id.is_none() {
             self.settings.output_id = suggest_output(&self.devices).map(|d| d.id.clone());
-            // Whatever the volume was set to until now was not meant for this device.
             self.load_output_settings();
         }
+        self.read_level();
     }
 
     fn device(&self, id: &str) -> Reply<&DeviceInfo> {
@@ -268,6 +277,7 @@ impl Session {
             voice_on: self.voice_on,
             mic_id: self.settings.mic_id.clone(),
             output_id: self.settings.output_id.clone(),
+            output_volume: self.level.map(Level::heard),
             devices: self.devices.clone(),
             params: all_values(&self.params),
             presets: builtin_presets()
@@ -322,10 +332,7 @@ impl Session {
             (Notice::FxsoundRunning, running && t.rivals.fxsound),
             (
                 Notice::TooQuiet,
-                singing
-                    && status.is_some_and(|s| {
-                        s.windows_gain * db_to_gain(self.params.get(ParamId::MasterGain)) < QUIET
-                    }),
+                running && singing && self.level.is_some_and(|l| l.heard() < QUIET),
             ),
             (
                 Notice::SharedFallback,
@@ -368,19 +375,16 @@ impl Session {
         }
         let was_shared = self.plays_shared();
         self.keep_loudness();
-        self.keep_output_settings();
         self.settings.mode = mode;
         self.save_soon();
         if was_shared == self.plays_shared() {
             self.load_loudness();
-            self.load_output_settings();
             return Ok(());
         }
         if let Some(sound) = &mut self.sound {
             sound.close_output();
         }
         self.load_loudness();
-        self.load_output_settings();
         self.reopen_output()
     }
 
@@ -430,26 +434,57 @@ impl Session {
         }
     }
 
-    /// Where the volume starts. A singer turns sound on by hand and starts from the top; listening
-    /// also starts by itself, and must not be louder than it was.
-    fn first_level(&self) -> Level {
-        let level = match self.settings.mode {
-            Mode::Listen => self.settings.listening_level,
-            Mode::Sing => Level::default(),
-        };
-        Level {
-            mute: level.mute && self.listen_until.is_some(),
-            ..level
+    pub fn set_output_volume(&mut self, volume: f32) -> Reply<f32> {
+        let id = self.settings.output_id.clone().ok_or("Hãy chọn loa.")?;
+        let volume = volume.clamp(0.0, 1.0);
+        self.routing.set_level(
+            &id,
+            Level {
+                volume,
+                mute: false,
+            },
+        );
+        self.read_level();
+        Ok(self.level.map_or(volume, Level::heard))
+    }
+
+    /// Takes over what Windows has for the output, for the cable too while sound is on.
+    fn read_level(&mut self) {
+        let output = self.settings.output_id.as_ref();
+        self.level = output.and_then(|id| self.routing.level(id));
+        self.keys = None;
+        if let Some(level) = self.level
+            && self.sound.is_some()
+            && let Some(cable) = find_cable(&self.devices)
+        {
+            self.routing.set_level(&cable.input_id, level);
+            self.keys = self.routing.level(&cable.input_id);
         }
     }
 
-    fn keep_level(&mut self) {
-        if self.settings.mode == Mode::Listen
-            && let Some(level) = self.routing.level()
-            && level != self.settings.listening_level
-        {
-            self.settings.listening_level = level;
-            self.save_soon();
+    /// The volume keys move the cable, since it is the default speaker. What is heard is the
+    /// output, so the two are kept the same and there is only one volume. Only a move away from
+    /// what the cable was last seen at counts as a key: it may start at 100 %, and that must never
+    /// reach the output.
+    fn follow_keys(&mut self) {
+        let (Some(_), Some(output), Some(cable)) = (
+            &self.sound,
+            &self.settings.output_id,
+            find_cable(&self.devices),
+        ) else {
+            return;
+        };
+        let differ =
+            |a: Option<Level>, b: Option<Level>| a.zip(b).is_some_and(|(a, b)| a.differs(b));
+        let keys = self.routing.level(&cable.input_id);
+        if differ(self.keys, keys) {
+            if let Some(level) = keys {
+                self.routing.set_level(output, level);
+            }
+            self.keys = keys;
+            self.level = self.routing.level(output);
+        } else if self.keys.is_none() || differ(self.level, self.routing.level(output)) {
+            self.read_level();
         }
     }
 
@@ -481,10 +516,7 @@ impl Session {
 
         // Only now, so that a device that does not open leaves Windows as it was.
         self.trouble = Trouble::default();
-        match self
-            .routing
-            .take(&cable.input_id, &output_id, self.first_level())
-        {
+        match self.routing.take(&cable.input_id, &output_id) {
             Ok(()) => self.restore_pending = false,
             Err(TakeError::Refused) => self.trouble.policy_failed = true,
             Err(TakeError::NoGuard) => {
@@ -498,6 +530,7 @@ impl Session {
         }
         sound.play();
         self.sound = Some(sound);
+        self.read_level();
         self.voice_on = singing;
         self.music_heard = None;
         self.slow_checked = None;
@@ -514,7 +547,6 @@ impl Session {
     fn halt(&mut self) {
         self.record_end();
         if let Some(sound) = self.sound.take() {
-            self.keep_level();
             sound.stop();
             self.give_back();
         }
@@ -582,14 +614,13 @@ impl Session {
         if self.settings.output_id.as_deref() == Some(id) {
             return Ok(());
         }
-        // The old device falls silent before the volume of the new one applies, and the other
-        // way round: neither may ever play at the level meant for the other.
         if let Some(sound) = &mut self.sound {
             sound.close_output();
         }
         self.keep_output_settings();
         self.settings.output_id = Some(id.to_owned());
         self.load_output_settings();
+        self.read_level();
         self.save_soon();
         self.reopen_output()
     }
@@ -632,26 +663,19 @@ impl Session {
 
     fn keep_output_settings(&mut self) {
         if let Some(id) = self.settings.output_id.clone() {
-            let gain = self.params.get(ParamId::MasterGain);
-            let of_device = self.settings.outputs.entry(id).or_default();
-            match self.settings.mode {
-                Mode::Listen => of_device.listening_gain = gain,
-                Mode::Sing => of_device.master_gain = gain,
-            }
-            of_device.anti_howl = self.params.is_on(ParamId::AntiHowlOn);
+            let anti_howl = self.params.is_on(ParamId::AntiHowlOn);
+            let of_device = OutputSettings { anti_howl };
+            self.settings.outputs.insert(id, of_device);
         }
     }
 
     fn load_output_settings(&mut self) {
+        // Older versions turned the sound down here, on top of the volume in Windows.
+        self.params.set(ParamId::MasterGain, 0.0);
         let Some(id) = &self.settings.output_id else {
             return;
         };
         let of_device = self.settings.outputs.get(id).copied().unwrap_or_default();
-        let gain = match self.settings.mode {
-            Mode::Listen => of_device.listening_gain,
-            Mode::Sing => of_device.master_gain,
-        };
-        self.params.set(ParamId::MasterGain, gain);
         self.params.set(
             ParamId::AntiHowlOn,
             f32::from(u8::from(of_device.anti_howl)),
@@ -835,6 +859,7 @@ impl Session {
         for event in events {
             self.on_event(event, now);
         }
+        self.follow_keys();
         let meters = self.sound.as_ref().map(|s| s.meters());
         if let Some(m) = meters {
             let heard = *self.music_heard.get_or_insert(now);
@@ -850,13 +875,15 @@ impl Session {
             .is_none_or(|at| now.duration_since(at) >= SLOW_CHECK)
         {
             self.slow_checked = Some(now);
+            if self.sound.is_none() {
+                self.read_level();
+            }
             if self.sound.is_some() {
                 if !self.trouble.policy_failed && !self.routing.is_guarded() {
                     self.stop();
                     self.trouble.guard_lost = true;
                     return None;
                 }
-                self.keep_level();
                 self.trouble.rivals = self.audio.rivals();
                 self.trouble.default_taken = !self.trouble.policy_failed && !self.routing.is_ours();
             } else if self.restore_pending {

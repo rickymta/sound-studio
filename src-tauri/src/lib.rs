@@ -96,6 +96,11 @@ fn set_param(app: State<'_, App>, key: String, value: f32) -> Reply<f32> {
 }
 
 #[tauri::command]
+async fn set_output_volume(app: State<'_, App>, handle: AppHandle, value: f32) -> Reply<f32> {
+    with_session(app, handle, move |s| s.set_output_volume(value)).await?
+}
+
+#[tauri::command]
 async fn select_mic(app: State<'_, App>, handle: AppHandle, id: String) -> Reply {
     with_session(app, handle, move |s| s.select_mic(&id)).await?
 }
@@ -320,6 +325,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             set_param,
+            set_output_volume,
             select_mic,
             select_output,
             set_always_shared,

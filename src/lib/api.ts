@@ -17,6 +17,7 @@ function subscribe<T>(event: string, listener: (payload: T) => void): Unsubscrib
 const tauriApi: Api = {
   getState: () => invoke('get_state'),
   setParam: (key, value) => invoke('set_param', { key, value }),
+  setOutputVolume: (value) => invoke('set_output_volume', { value }),
   selectMic: (id) => invoke('select_mic', { id }),
   selectOutput: (id) => invoke('select_output', { id }),
   setAlwaysShared: (on) => invoke('set_always_shared', { on }),

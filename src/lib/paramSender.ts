@@ -1,9 +1,12 @@
-import type { ParamKey, Params } from './types';
+import type { ParamKey } from './types';
+
+/** The volume of the output is kept by Windows, but it moves like the other controls. */
+export type ControlKey = ParamKey | 'outputVolume';
 
 interface Options {
-  send(key: ParamKey, value: number): Promise<number>;
+  send(key: ControlKey, value: number): Promise<number>;
   /** The back end stored `value` and nothing newer is waiting for this control. */
-  onStored(key: ParamKey, value: number): void;
+  onStored(key: ControlKey, value: number): void;
   onError(error: unknown): void;
 }
 
@@ -12,15 +15,15 @@ interface Options {
  * never let an older value land after a newer one. The last value is always sent.
  */
 export function createParamSender({ send, onStored, onError }: Options) {
-  const waiting = new Map<ParamKey, number>();
-  const inFlight = new Map<ParamKey, { value: number; done: Promise<void> }>();
+  const waiting = new Map<ControlKey, number>();
+  const inFlight = new Map<ControlKey, { value: number; done: Promise<void> }>();
   let frame = 0;
 
   const schedule = () => {
     frame ||= requestAnimationFrame(pump);
   };
 
-  async function deliver(key: ParamKey, value: number) {
+  async function deliver(key: ControlKey, value: number) {
     try {
       const stored = await send(key, value);
       if (!waiting.has(key)) onStored(key, stored);
@@ -44,13 +47,13 @@ export function createParamSender({ send, onStored, onError }: Options) {
   }
 
   return {
-    push(key: ParamKey, value: number) {
+    push(key: ControlKey, value: number) {
       waiting.set(key, value);
       schedule();
     },
     /** Values the back end has not confirmed yet. */
-    unsettled(): Partial<Params> {
-      const values: Partial<Params> = {};
+    unsettled(): Partial<Record<ControlKey, number>> {
+      const values: Partial<Record<ControlKey, number>> = {};
       for (const [key, { value }] of inFlight) values[key] = value;
       for (const [key, value] of waiting) values[key] = value;
       return values;

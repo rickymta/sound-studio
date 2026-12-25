@@ -40,8 +40,8 @@ pub(crate) struct Missing {
     mute: bool,
 }
 
-/// Everything: VB-CABLE applies nothing, as measured.
-pub(crate) const ALL: Missing = Missing {
+#[cfg(test)]
+const ALL: Missing = Missing {
     level: true,
     mute: true,
 };

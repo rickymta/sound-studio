@@ -1,4 +1,4 @@
-import { clampParam, defaultParams, LISTENING, PARAMS } from './params';
+import { clampParam, defaultParams, LISTENING } from './params';
 import type {
   Api,
   AppState,
@@ -119,13 +119,13 @@ const toLinear = (db: number) => 10 ** (db / 20);
 export function createDemo(): Api {
   const stateListeners = new Set<(s: AppState) => void>();
   const meterListeners = new Set<(m: Meters) => void>();
-  const masterByOutput = new Map<string, Pick<Params, 'masterGain' | 'antiHowlOn'>>();
+  const byOutput = new Map<string, { volume: number; antiHowlOn: number }>();
   let meterTimer: ReturnType<typeof setInterval> | undefined;
   let nextId = 1;
   let withWindows = false;
-  const loudness: Record<Mode, Pick<Params, 'musicGain' | 'musicBoost' | 'masterGain'>> = {
+  const loudness: Record<Mode, Pick<Params, 'musicGain' | 'musicBoost'>> = {
     listen: LISTENING,
-    sing: { musicGain: -8, musicBoost: 0, masterGain: -6 },
+    sing: { musicGain: -8, musicBoost: 0 },
   };
 
   let state: AppState = {
@@ -135,6 +135,7 @@ export function createDemo(): Api {
     micId: 'fifine',
     // The Windows default is FxSound, which is not allowed, so nothing is suggested.
     outputId: null,
+    outputVolume: null,
     devices: DEVICES,
     params: { ...defaultParams(), ...PRESETS[0]!.params },
     presets: PRESETS,
@@ -174,7 +175,7 @@ export function createDemo(): Api {
     const voice = voiceOn ? Math.min(1, mic * toLinear(params.voiceGain)) : 0;
     const quiet = state.notices.includes('noMusic');
     const music = quiet ? 0 : Math.min(1, (0.12 + 0.3 * beat) * toLinear(params.musicGain));
-    const master = Math.min(0.89, (voice + music) * toLinear(params.masterGain));
+    const master = Math.min(0.89, voice + music);
     meterListeners.forEach((l) => l({ mic, voice, music, master }));
   }
 
@@ -223,19 +224,22 @@ export function createDemo(): Api {
       state = { ...state, params: { ...state.params, [key]: stored } };
       return stored;
     },
+    async setOutputVolume(outputVolume) {
+      state = { ...state, outputVolume };
+      return outputVolume;
+    },
     async selectMic(micId) {
       await wait();
       set({ micId });
     },
     async selectOutput(outputId) {
       await wait(state.running ? 400 : 60);
-      const { masterGain, antiHowlOn } = state.params;
-      if (state.outputId) masterByOutput.set(state.outputId, { masterGain, antiHowlOn });
-      const remembered = masterByOutput.get(outputId) ?? {
-        masterGain: PARAMS.masterGain.initial,
-        antiHowlOn: 1,
-      };
-      set({ outputId, params: { ...state.params, ...remembered } });
+      const { antiHowlOn } = state.params;
+      if (state.outputId)
+        byOutput.set(state.outputId, { volume: state.outputVolume ?? 0, antiHowlOn });
+      const own = byOutput.get(outputId) ?? { volume: 0.2, antiHowlOn: 1 };
+      const params = { ...state.params, antiHowlOn: own.antiHowlOn };
+      set({ outputId, outputVolume: own.volume, params });
       set({ notices: withNotice('bluetooth', output()?.kind === 'bluetooth') });
       set({ notices: withNotice('outputLost', false) });
     },
@@ -246,8 +250,8 @@ export function createDemo(): Api {
     async setMode(mode) {
       await wait(state.running ? 300 : 60);
       if (mode === state.mode) return;
-      const { musicGain, musicBoost, masterGain } = state.params;
-      loudness[state.mode] = { musicGain, musicBoost, masterGain };
+      const { musicGain, musicBoost } = state.params;
+      loudness[state.mode] = { musicGain, musicBoost };
       const params = { ...state.params, ...loudness[mode] };
       set({ mode, params, voiceOn: mode === 'sing' });
     },

@@ -65,6 +65,7 @@ export function makeState(patch: Partial<AppState> = {}): AppState {
     voiceOn: true,
     micId: 'fifine',
     outputId: 'speakers',
+    outputVolume: 0.2,
     devices,
     params: { ...defaultParams(), ...presets[0]!.params },
     presets,
@@ -89,6 +90,7 @@ const ok = () => vi.fn(async () => {});
 export const fakeApi = {
   getState: vi.fn(async () => current),
   setParam: vi.fn(async (_key: string, value: number) => value),
+  setOutputVolume: vi.fn(async (value: number) => value),
   selectMic: ok(),
   selectOutput: ok(),
   setAlwaysShared: ok(),

@@ -122,6 +122,8 @@ export interface AppState {
   /** Chosen (or suggested) device. May name a device that is not in `devices` right now. */
   micId: string | null;
   outputId: string | null;
+  /** The volume Windows has for the output, 0..1; null when it has none. */
+  outputVolume: number | null;
   /** Every device, including the forbidden ones; the interface filters by `kind`. */
   devices: Device[];
   params: Params;
@@ -157,6 +159,8 @@ export interface Api {
   getState(): Promise<AppState>;
   /** Resolves to the value that was stored, after limiting. */
   setParam(key: ParamKey, value: number): Promise<number>;
+  /** Resolves to the volume that Windows then has. */
+  setOutputVolume(value: number): Promise<number>;
   selectMic(id: string): Promise<void>;
   selectOutput(id: string): Promise<void>;
   setAlwaysShared(on: boolean): Promise<void>;

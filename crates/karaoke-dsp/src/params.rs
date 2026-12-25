@@ -102,7 +102,7 @@ static SPECS: [ParamSpec; COUNT] = [
     spec(ParamId::DuckOn, "duckOn", 0.0, 1.0, 0.0),
     spec(ParamId::DuckSensitivity, "duckSensitivity", 0.0, 1.0, 0.5),
     spec(ParamId::MusicPitch, "musicPitch", -6.0, 6.0, 0.0),
-    spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, -6.0),
+    spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, 0.0),
     spec(ParamId::AntiHowlOn, "antiHowlOn", 0.0, 1.0, 1.0),
 ];
 

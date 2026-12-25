@@ -15,7 +15,7 @@
 
 Phím tăng giảm âm lượng và phím tắt tiếng trên bàn phím có tác dụng với cả giọng lẫn nhạc.
 
-App nhớ riêng âm lượng **Tổng** và **Chống hú** cho từng loa. Loa mới luôn bắt đầu ở mức nhỏ.
+**Tổng** chính là âm lượng của loa đang chọn trong Windows: Tổng 20 bằng đúng mức 20 của Windows. Phím âm lượng trên bàn phím cũng chỉnh mức này. Tắt app thì loa giữ nguyên mức vừa chỉnh. **Chống hú** được nhớ riêng cho từng loa.
 
 ## Nghe nhạc hằng ngày
 
@@ -23,7 +23,7 @@ Chọn **Nghe nhạc** rồi bấm **Bật tiếng**. Mọi tiếng của máy �
 
 - **Làm đẹp nhạc:** tắt công tắc này để nghe tiếng gốc và so sánh. **Mạnh mẽ** làm nhạc to hơn mà không vỡ tiếng.
 - **Tự cân độ to:** kéo các bài về cùng độ to, thay đổi chậm. Nên tắt khi nghe nhạc cổ điển hoặc xem phim cần tiếng to nhỏ rõ rệt.
-- **Âm lượng nhạc**, **Mạnh mẽ** và **Tổng** được nhớ riêng cho Nghe nhạc và Hát, nên khi hát nhạc không át giọng.
+- **Âm lượng nhạc** và **Mạnh mẽ** được nhớ riêng cho Nghe nhạc và Hát, nên khi hát nhạc không át giọng.
 - Đóng cửa sổ thì tiếng vẫn chạy, app nằm ở khay cạnh đồng hồ. Muốn tắt hẳn, bấm chuột phải vào biểu tượng rồi chọn **Thoát**.
 - **Mở cùng Windows** cho app chạy ẩn và tự bật Nghe nhạc sau khi đăng nhập.
 - Máy ngủ dậy thì Nghe nhạc tự bật lại. Khi đang hát thì không, để micro không bất ngờ gây hú.
