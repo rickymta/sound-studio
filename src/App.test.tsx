@@ -165,14 +165,50 @@ describe('notices', () => {
     await waitFor(() => expect(calls!()).toEqual([links[notice] ? [links[notice]] : []]));
   });
 
-  test('only the two most serious are open; the rest are one press away', async () => {
+  test('all are stacked, the most serious on top', async () => {
     await open({ notices: ['bluetooth', 'fxsoundRunning', 'howlDucked', 'outputLost'] });
-    const rows = () =>
-      within(screen.getByRole('list', { name: 'Thông báo' })).getAllByRole('listitem');
-    expect(rows()).toHaveLength(2);
-    expect(rows()[0]!.textContent).toMatch(/[Ll]oa/);
-    fireEvent.click(button('Xem thêm 2 thông báo'));
-    expect(rows()).toHaveLength(4);
+    const rows = screen.getAllByRole('listitem').map((row) => row.textContent);
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toMatch(/[Ll]oa/);
+  });
+
+  describe('by themselves', () => {
+    beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+    afterEach(() => void vi.useRealTimers());
+    const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    const toast = () => screen.queryByText(/Chưa nghe thấy nhạc/);
+
+    test('they go away after a while, and come back when it happens again', async () => {
+      await open({ notices: ['noMusic'] });
+      wait(5_000);
+      // Another state from the back end does not start the time again.
+      change({ notices: ['noMusic'], running: true });
+      expect(toast()).toBeTruthy();
+      wait(2_500);
+      expect(toast()).toBeNull();
+      change({ notices: ['noMusic'] });
+      expect(toast()).toBeNull();
+      change({ notices: [] });
+      change({ notices: ['noMusic'] });
+      expect(toast()).toBeTruthy();
+    });
+
+    test('they stay under the pointer and while the window is hidden', async () => {
+      await open({ notices: ['noMusic'] });
+      const row = screen.getByRole('listitem');
+      fireEvent.pointerEnter(row);
+      wait(20_000);
+      expect(toast()).toBeTruthy();
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      fireEvent.pointerLeave(row);
+      wait(20_000);
+      expect(toast()).toBeTruthy();
+      hidden.mockRestore();
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      wait(7_500);
+      expect(toast()).toBeNull();
+    });
   });
 
   test('a failed command is shown and can be put away', async () => {

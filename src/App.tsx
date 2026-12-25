@@ -25,16 +25,16 @@ export default function App() {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
       <div className="mx-auto flex min-h-full max-w-[1500px] flex-col gap-3 px-4 py-3">
         <TopBar />
-        <Notices />
         <main className="grid min-h-0 flex-1 grid-cols-[1.2fr_1fr] grid-rows-[1fr_auto] gap-3">
           <VoicePanel />
           <MusicPanel className="row-span-2" />
           <MasterPanel className="min-h-44" />
         </main>
       </div>
+      <Notices />
       <DemoTools />
     </div>
   );
