@@ -4,11 +4,15 @@ use crate::biquad::{Biquad, ToneControl};
 use crate::compressor::Compressor;
 use crate::echo::Echo;
 use crate::gate::Gate;
+use crate::howl::{HowlAction, HowlGuard};
 use crate::params::{ParamId, ParamStore, db_to_gain};
 use crate::reverb::Reverb;
 use crate::sanitize;
 use crate::smooth::Smoothed;
 use std::sync::Arc;
+
+/// Longer blocks are worked through in pieces.
+const MAX_BLOCK: usize = 2048;
 
 pub struct VoiceChain {
     params: Arc<ParamStore>,
@@ -16,6 +20,9 @@ pub struct VoiceChain {
     low_cut: Biquad,
     tone: ToneControl<1>,
     compressor: Compressor,
+    howl: HowlGuard,
+    /// One block of mono voice.
+    mono: Vec<f32>,
     echo: Echo,
     reverb: Reverb,
     gain: Smoothed,
@@ -29,6 +36,8 @@ impl VoiceChain {
             low_cut: Biquad::high_pass(80.0, 0.707),
             tone: ToneControl::new([150.0, 1500.0, 6000.0], 0.8, tone(&params)),
             compressor: Compressor::new(params.is_on(ParamId::CompOn), p(ParamId::CompAmount)),
+            howl: HowlGuard::new(params.is_on(ParamId::AntiHowlOn)),
+            mono: vec![0.0; MAX_BLOCK],
             echo: Echo::new(
                 p(ParamId::EchoMix),
                 p(ParamId::EchoTimeMs),
@@ -40,19 +49,35 @@ impl VoiceChain {
         }
     }
 
-    /// `stereo_out` is interleaved, twice as long as `mic`.
-    pub fn process(&mut self, mic: &[f32], stereo_out: &mut [f32]) {
+    /// `stereo_out` is interleaved, twice as long as `mic`. Returns what the feedback guard did.
+    pub fn process(&mut self, mic: &[f32], stereo_out: &mut [f32]) -> HowlAction {
         self.read_params();
-        for (&x, out) in mic.iter().zip(stereo_out.as_chunks_mut::<2>().0) {
-            let x = self.gate.process(sanitize(x));
-            let x = self.low_cut.process(x);
-            let [x] = self.tone.process([x]);
-            let x = self.compressor.process(x);
-            let x = x + self.echo.process(x);
-            let room = self.reverb.process(x);
-            let gain = self.gain.next();
-            *out = room.map(|r| (x + r) * gain);
+        let mut result = HowlAction::None;
+        for (mic, out) in mic
+            .chunks(MAX_BLOCK)
+            .zip(stereo_out.chunks_mut(2 * MAX_BLOCK))
+        {
+            let mono = &mut self.mono[..mic.len()];
+            for (y, &x) in mono.iter_mut().zip(mic) {
+                let x = self.gate.process(sanitize(x));
+                let x = self.low_cut.process(x);
+                let [x] = self.tone.process([x]);
+                *y = self.compressor.process(x);
+            }
+            // After the compressor, which would otherwise make up for every cut.
+            match self.howl.process(mono) {
+                HowlAction::None => {}
+                action if result != HowlAction::Ducked => result = action,
+                _ => {}
+            }
+            for (&x, out) in mono.iter().zip(out.as_chunks_mut::<2>().0) {
+                let x = x + self.echo.process(x);
+                let room = self.reverb.process(x);
+                let gain = self.gain.next();
+                *out = room.map(|r| (x + r) * gain);
+            }
         }
+        result
     }
 
     fn read_params(&mut self) {
@@ -63,6 +88,7 @@ impl VoiceChain {
         self.tone.set(tone(params));
         self.compressor
             .set(params.is_on(ParamId::CompOn), p(ParamId::CompAmount));
+        self.howl.set_on(params.is_on(ParamId::AntiHowlOn));
         self.echo.set(
             p(ParamId::EchoMix),
             p(ParamId::EchoTimeMs),
@@ -143,6 +169,8 @@ mod tests {
         for id in PARAMS {
             let spec = specs()[id as usize];
             let p = Arc::new(ParamStore::new());
+            // To the feedback guard a lone sine is a howl.
+            p.set(ParamId::AntiHowlOn, 0.0);
             // Audible effects, or their controls would have nothing to click with.
             p.set(ParamId::EchoMix, 0.5);
             p.set(ParamId::EchoFeedback, 0.5);
@@ -172,7 +200,13 @@ mod tests {
     #[test]
     fn plain_voice_only_loses_the_rumble() {
         let p = Arc::new(ParamStore::new());
-        for id in [ParamId::CompOn, ParamId::EchoMix, ParamId::ReverbMix] {
+        // To the feedback guard a lone sine is a howl, so it is off here.
+        for id in [
+            ParamId::CompOn,
+            ParamId::EchoMix,
+            ParamId::ReverbMix,
+            ParamId::AntiHowlOn,
+        ] {
             p.set(id, 0.0);
         }
         let mut chain = VoiceChain::new(p);

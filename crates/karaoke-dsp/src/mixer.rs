@@ -1,5 +1,6 @@
 //! Joins voice and music into what the speaker plays.
 
+use crate::howl::HowlAction;
 use crate::limiter::Limiter;
 use crate::params::{ParamId, ParamStore, db_to_gain};
 use crate::sanitize;
@@ -80,7 +81,9 @@ impl Mixer {
         ramps[1].set(ext[1]);
 
         debug_assert!([b.music.len(), b.voice.len(), b.mix.len()] == [b.mic.len() * 2; 3]);
-        self.voice.process(b.mic, b.voice);
+        if self.voice.process(b.mic, b.voice) == HowlAction::Ducked {
+            self.flags.howl_ducked.store(true, Ordering::Relaxed);
+        }
         for ((voice, music), mix) in b
             .voice
             .as_chunks::<2>()
@@ -202,6 +205,26 @@ mod tests {
         assert!((peak(&out.voice[9600..]) - 0.2).abs() < 0.002);
         assert!((peak(&out.music[9600..]) - 0.3).abs() < 0.002);
         assert!((peak(&out.mix[9600..]) - 0.0025).abs() < 0.0002);
+    }
+
+    #[test]
+    fn howl_is_reported_once() {
+        let p = plain();
+        p.set(ParamId::AntiHowlOn, 1.0);
+        let mut m = Mixer::new(p.clone());
+        let flags = m.flags();
+        // Each of these pure swelling tones takes a notch, until none is left.
+        for i in 0..7 {
+            assert!(!flags.take_howl_ducked());
+            let mut mic = sine(500.0 + 700.0 * f64::from(i), 0.4, 14_000);
+            for (i, x) in mic.iter_mut().enumerate() {
+                *x *= db_to_gain(-30.0 + i as f32 / 800.0);
+            }
+            mic.resize(62_000, 0.0);
+            run(&mut m, &mic, &[0.0; 124_000], 128, (1.0, 1.0));
+        }
+        assert!(flags.take_howl_ducked());
+        assert!(!flags.take_howl_ducked());
     }
 
     #[test]
