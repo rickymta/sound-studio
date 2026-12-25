@@ -1,0 +1,120 @@
+import { create } from 'zustand';
+import { api } from '@/lib/api';
+import { clampParam } from '@/lib/params';
+import { createParamSender } from '@/lib/paramSender';
+import type { Api, AppState, Notice, ParamKey } from '@/lib/types';
+
+interface RunOptions {
+  settle?: boolean;
+  quiet?: boolean;
+}
+
+interface Session {
+  /** Null until the first state has been read. */
+  app: AppState | null;
+  /** The first state could not be read. */
+  failed: boolean;
+  /** Sentence of the last command that failed. */
+  error: string | null;
+  busy: 'start' | 'stop' | null;
+  /** Notices put away by the user; each returns when it happens again. */
+  hidden: Notice[];
+  connect(): () => void;
+  refresh(): Promise<void>;
+  /**
+   * Runs a command, then reads the state again. Resolves to the sentence to show if it failed.
+   * `settle` first waits for control moves to be stored, for commands that read or replace them.
+   * `quiet` leaves showing the failure to the caller.
+   */
+  run(command: (api: Api) => Promise<unknown>, options?: RunOptions): Promise<string | null>;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  setParam(key: ParamKey, value: number): void;
+  hideNotice(notice: Notice): void;
+  clearError(): void;
+}
+
+/** Commands fail with a Vietnamese sentence; anything else is a fault of the app itself. */
+export function sentence(error: unknown): string {
+  return typeof error === 'string' && error
+    ? error
+    : 'Có lỗi, chưa làm được việc vừa rồi. Hãy thử lại.';
+}
+
+export const useSession = create<Session>()((set, get) => {
+  /** Counts states received, to recognise a read that is older than an event. */
+  let received = 0;
+
+  const store = (key: ParamKey, value: number) =>
+    set(({ app }) => ({ app: app && { ...app, params: { ...app.params, [key]: value } } }));
+
+  const sender = createParamSender({
+    send: (key, value) => api.setParam(key, value),
+    onStored: store,
+    onError: (error) => {
+      set({ error: sentence(error) });
+      void get().refresh();
+    },
+  });
+
+  function receive(app: AppState) {
+    received += 1;
+    set(({ hidden }) => ({
+      app: { ...app, params: { ...app.params, ...sender.unsettled() } },
+      failed: false,
+      hidden: hidden.filter((n) => app.notices.includes(n)),
+    }));
+  }
+
+  async function power(action: 'start' | 'stop') {
+    if (get().busy) return;
+    set({ busy: action });
+    await get().run((a) => a[action]());
+    set({ busy: null });
+  }
+
+  return {
+    app: null,
+    failed: false,
+    error: null,
+    busy: null,
+    hidden: [],
+
+    connect() {
+      const off = api.onState(receive);
+      void get().refresh();
+      return off;
+    },
+    async refresh() {
+      const before = received;
+      try {
+        const app = await api.getState();
+        if (received === before) receive(app);
+      } catch {
+        if (!get().app) set({ failed: true });
+      }
+    },
+    async run(command, { settle = false, quiet = false } = {}) {
+      set({ error: null });
+      let failure: string | null = null;
+      try {
+        if (settle) await sender.flush();
+        await command(api);
+      } catch (error) {
+        failure = sentence(error);
+        if (!quiet) set({ error: failure });
+      }
+      await get().refresh();
+      return failure;
+    },
+    start: () => power('start'),
+    stop: () => power('stop'),
+    setParam(key, value) {
+      const limited = clampParam(key, value);
+      store(key, limited);
+      sender.push(key, limited);
+    },
+    hideNotice: (notice) => set(({ hidden }) => ({ hidden: [...hidden, notice] })),
+    clearError: () => set({ error: null }),
+  };
+});

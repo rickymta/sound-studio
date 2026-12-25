@@ -1,0 +1,73 @@
+import type { Api, Notice } from './types';
+
+interface NoticeInfo {
+  tone: 'danger' | 'warn' | 'info';
+  text: string;
+  action?: { label: string; run(api: Api): Promise<unknown> };
+}
+
+/** Most serious first; this is also the order on screen. */
+export const NOTICES: Record<Notice, NoticeInfo> = {
+  outputLost: {
+    tone: 'danger',
+    text: 'Loa đang dùng đã bị rút nên tiếng đã tắt. Cắm lại hoặc chọn loa khác, rồi bấm Bật tiếng.',
+  },
+  micLost: {
+    tone: 'danger',
+    text: 'Micro đã bị rút. Nhạc vẫn chạy; cắm lại micro rồi bật giọng.',
+    action: { label: 'Bật lại giọng', run: (api) => api.enableVoice() },
+  },
+  howlDucked: {
+    tone: 'danger',
+    text: 'Loa bị hú nên giọng vừa được hạ nhỏ. Hãy đưa micro ra xa và không hướng vào loa.',
+  },
+  defaultTaken: {
+    tone: 'warn',
+    text: 'Một app khác đã giành lại loa của Windows nên nhạc không đi qua đây nữa.',
+    action: { label: 'Chuyển lại', run: (api) => api.reclaimDefault() },
+  },
+  policyFailed: {
+    tone: 'warn',
+    text: 'Chưa tự chuyển được loa của Windows. Hãy chọn CABLE Input làm loa mặc định; hát xong nhớ chọn lại loa cũ.',
+    action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
+  },
+  cableMissing: {
+    tone: 'warn',
+    text: 'Máy chưa có VB-CABLE, phần mềm miễn phí giúp đưa nhạc vào đây. Hãy cài rồi khởi động lại máy.',
+    action: { label: 'Mở trang tải', run: (api) => api.openLink('cable') },
+  },
+  diskFull: {
+    tone: 'warn',
+    text: 'Ổ đĩa đã đầy nên việc thu âm dừng lại. Phần đã thu vẫn được giữ.',
+  },
+  recordError: {
+    tone: 'warn',
+    text: 'Không ghi được file nên việc thu âm dừng lại. Phần đã thu vẫn được giữ.',
+  },
+  noMusic: {
+    tone: 'info',
+    text: 'Chưa nghe thấy nhạc. Hãy mở một bài; nếu vẫn im, app phát nhạc có thể đang chọn riêng một loa khác.',
+  },
+  deckstudioMic: {
+    tone: 'warn',
+    text: 'DeckStudio đang đưa tiếng micro điện thoại lẫn vào nhạc. Hãy tắt phần micro điện thoại trong DeckStudio.',
+  },
+  fxsoundRunning: {
+    tone: 'info',
+    text: 'FxSound đang chạy và có thể giành lại loa. Nên tắt FxSound khi hát, rồi chỉnh nhạc ở khung Nhạc.',
+  },
+  sharedFallback: {
+    tone: 'info',
+    text: 'Micro hoặc loa đang được app khác dùng nên giọng trễ hơn bình thường. Hãy đóng app đó rồi bật lại tiếng.',
+  },
+  bluetooth: {
+    tone: 'info',
+    text: 'Thiết bị Bluetooth làm giọng về tai chậm, khó hát đúng nhịp. Nên dùng loa hoặc tai nghe có dây.',
+  },
+};
+
+const ORDER = Object.keys(NOTICES) as Notice[];
+
+export function bySeriousness(notices: Notice[]): Notice[] {
+  return ORDER.filter((n) => notices.includes(n));
+}
