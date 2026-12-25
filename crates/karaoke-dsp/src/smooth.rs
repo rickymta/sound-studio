@@ -34,9 +34,64 @@ impl Smoothed {
     }
 }
 
+/// Moves to its target in a straight line and arrives after a fixed time.
+pub struct Ramp {
+    current: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+    samples: u32,
+}
+
+impl Ramp {
+    pub fn new(v: f32, ms: f32) -> Self {
+        Self {
+            current: v,
+            target: v,
+            step: 0.0,
+            left: 0,
+            samples: ((ms * SAMPLE_RATE as f32 / 1000.0) as u32).max(1),
+        }
+    }
+
+    pub fn set(&mut self, target: f32) {
+        if target != self.target {
+            self.target = target;
+            self.left = self.samples;
+            self.step = (target - self.current) / self.samples as f32;
+        }
+    }
+
+    /// The value for the next sample.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.current = if self.left == 0 {
+                self.target
+            } else {
+                self.current + self.step
+            };
+        }
+        self.current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ramp_arrives_on_time() {
+        let mut r = Ramp::new(1.0, 10.0);
+        r.set(0.0);
+        for i in 1..480 {
+            let v = r.next();
+            assert!((v - (1.0 - i as f32 / 480.0)).abs() < 1e-3);
+        }
+        assert_eq!(r.next(), 0.0);
+        assert_eq!(r.next(), 0.0);
+    }
 
     #[test]
     fn smoothed_has_no_jump() {
