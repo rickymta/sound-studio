@@ -1,0 +1,24 @@
+# Độ trễ đo thật
+
+Đo ngày 2026-12-25 bằng `latency-probe measure`, bản release, trên máy của người dùng. Micro: fifine, chiếm riêng, 48 kHz mono 16-bit, nhịp 3 ms. Mỗi lượt 20 tiếng "tách". Số đo gồm cả quãng không khí từ loa đến micro (34 cm thêm 1 ms) và chưa có bộ chặn đỉnh (thêm 1 ms).
+
+| Thiết bị phát | Cách mở | Trung vị | Ngắn nhất – dài nhất | Dự tính | Mục tiêu | Nghe được | Ngắt tiếng |
+|---|---|---|---|---|---|---|---|
+| Speakers (bo mạch chủ) | dùng chung, nhịp 2,67 ms | **20,8 ms** | 20,6 – 20,8 | 16,3 | dưới 20 | 18/20 | 0 |
+| Razer Chat | chiếm riêng, nhịp 3 ms | **16,2 ms** | 16,0 – 16,4 | 15,0 | dưới 25 | 20/20 | 0 |
+| Razer Chat | dùng chung, nhịp 10 ms | **71,0 ms** | 66,4 – 80,5 | 36,0 | dưới 35 | 20/20 | 0 |
+
+Âm lượng khi đo: loa bo mạch chủ 40 %, Razer 50 %; đã trả về mức cũ. Ở 8 %, loa bo mạch chủ quá nhỏ, micro không nghe được tiếng nào.
+
+## Nhận xét
+
+- Hai cách app tự chọn cho hai thiết bị này (bo mạch chủ dùng chung, Razer chiếm riêng) đều dùng được để hát.
+- Razer dùng chung vượt mục tiêu 36 ms, quá mức dừng 10 ms của kế hoạch. Cách này chỉ dùng khi không chiếm riêng được hoặc người dùng bật "Luôn dùng chung".
+- Chưa rõ vì sao dùng chung chậm hơn dự tính 35 ms. App chỉ xếp hàng một nhịp, nên phần thêm nằm sau app: có thể là hiệu ứng của Windows hoặc driver Razer. Chưa kiểm chứng. Cách thử: mở luồng ở chế độ Raw để bỏ qua các hiệu ứng đó rồi đo lại.
+- `latency_ms` ước tính thấp hơn thực tế trong mọi lượt, nhiều nhất là ở chế độ dùng chung.
+
+## Chưa làm
+
+- Nghe thử 10 phút mỗi thiết bị kèm nhạc (`pass --music`).
+- `cable-volume`, để đặt `CABLE_APPLIES_VOLUME`.
+- Phản ứng của FxSound khi loa mặc định đổi sang CABLE Input.
