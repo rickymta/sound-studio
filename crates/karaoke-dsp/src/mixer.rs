@@ -179,9 +179,10 @@ mod tests {
         let music = Noise::new(2).block(19_200, -20.0);
         let expected_voice: Vec<f32> = mic.iter().map(|&x| low_cut.process(x)).collect();
         let out = run(&mut Mixer::new(plain()), &mic, &music, 128, (1.0, 1.0));
-        for i in 48..9600 {
+        // Music has a limiter of its own, so it is twice as late.
+        for i in 96..9600 {
             for side in 0..2 {
-                let expected = expected_voice[i - 48] + music[2 * (i - 48) + side];
+                let expected = expected_voice[i - 48] + music[2 * (i - 96) + side];
                 let got = out.mix[2 * i + side];
                 assert!(
                     (got - expected).abs() <= 1e-4,
@@ -253,7 +254,7 @@ mod tests {
     fn music_goes_down_while_singing() {
         let p = plain();
         p.set(ParamId::DuckOn, 1.0);
-        p.set(ParamId::MusicMid, 3.0);
+        p.set(ParamId::MusicEq6, 3.0);
         let mut m = Mixer::new(p);
         // It takes some seconds to learn how little of the music the microphone hears.
         let music = stereo(&sine(1000.0, 0.1, 4 * 48_000));

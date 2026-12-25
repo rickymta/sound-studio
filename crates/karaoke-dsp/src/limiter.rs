@@ -9,6 +9,7 @@ const CEILING: f32 = 0.891_25;
 const RELEASE_MS: f32 = 100.0;
 
 pub struct Limiter {
+    ceiling: f32,
     delay: [[f32; 2]; LOOKAHEAD],
     /// The gain each recent sample needs; the lowest of them rules.
     needed: [f32; LOOKAHEAD + 1],
@@ -24,7 +25,12 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn new() -> Self {
+        Self::with_ceiling(CEILING)
+    }
+
+    pub fn with_ceiling(ceiling: f32) -> Self {
         Self {
+            ceiling,
             delay: [[0.0; 2]; LOOKAHEAD],
             needed: [1.0; LOOKAHEAD + 1],
             recent: [1.0; LOOKAHEAD],
@@ -41,7 +47,11 @@ impl Limiter {
         for frame in stereo.as_chunks_mut::<2>().0 {
             let x = [frame[0], frame[1]].map(|v| if v.is_finite() { v } else { 0.0 });
             let peak = x[0].abs().max(x[1].abs());
-            self.needed[self.needed_pos] = if peak > CEILING { CEILING / peak } else { 1.0 };
+            self.needed[self.needed_pos] = if peak > self.ceiling {
+                self.ceiling / peak
+            } else {
+                1.0
+            };
             self.needed_pos = (self.needed_pos + 1) % self.needed.len();
             let lowest = self.needed.iter().fold(1.0_f32, |m, &g| m.min(g));
 
@@ -59,8 +69,8 @@ impl Limiter {
             let out = std::mem::replace(&mut self.delay[self.pos], x);
             self.pos = (self.pos + 1) % LOOKAHEAD;
             // The clamp only catches rounding.
-            frame[0] = (out[0] * gain).clamp(-CEILING, CEILING);
-            frame[1] = (out[1] * gain).clamp(-CEILING, CEILING);
+            frame[0] = (out[0] * gain).clamp(-self.ceiling, self.ceiling);
+            frame[1] = (out[1] * gain).clamp(-self.ceiling, self.ceiling);
         }
     }
 }

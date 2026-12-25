@@ -27,6 +27,7 @@ pub mod compressor;
 pub mod drift;
 pub mod duck;
 pub mod echo;
+pub mod enhance;
 pub mod gate;
 pub mod howl;
 pub mod limiter;

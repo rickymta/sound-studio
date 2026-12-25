@@ -102,22 +102,30 @@ impl Biquad {
 /// Samples between two steps of a moving tone control.
 const STEP: usize = 16;
 
-/// Bass, middle and treble for `CH` channels. Changes glide over 20 ms.
-pub struct ToneControl<const CH: usize> {
-    bands: [[Biquad; 3]; CH],
-    gain_db: [Smoothed; 3],
+/// `N` filters in a row for `CH` channels. Changes glide over 20 ms.
+pub struct ToneControl<const CH: usize, const N: usize = 3> {
+    bands: [[Biquad; N]; CH],
+    gain_db: [Smoothed; N],
     /// The gains the filters are set to now.
-    applied: [f32; 3],
+    applied: [f32; N],
     counter: usize,
 }
 
 impl<const CH: usize> ToneControl<CH> {
+    /// Bass, middle and treble.
     pub fn new(freqs: [f32; 3], mid_q: f32, gain_db: [f32; 3]) -> Self {
         let bands = [
             Biquad::low_shelf(freqs[0], 0.707, gain_db[0]),
             Biquad::peak(freqs[1], mid_q, gain_db[1]),
             Biquad::high_shelf(freqs[2], 0.707, gain_db[2]),
         ];
+        Self::with_bands(bands, gain_db)
+    }
+}
+
+impl<const CH: usize, const N: usize> ToneControl<CH, N> {
+    /// `gain_db` are the gains the filters already have.
+    pub fn with_bands(bands: [Biquad; N], gain_db: [f32; N]) -> Self {
         Self {
             bands: std::array::from_fn(|_| bands.clone()),
             gain_db: gain_db.map(|db| Smoothed::new(db, 20.0 / STEP as f32)),
@@ -126,7 +134,7 @@ impl<const CH: usize> ToneControl<CH> {
         }
     }
 
-    pub fn set(&mut self, gain_db: [f32; 3]) {
+    pub fn set(&mut self, gain_db: [f32; N]) {
         for (s, db) in self.gain_db.iter_mut().zip(gain_db) {
             s.set(db);
         }
@@ -136,7 +144,7 @@ impl<const CH: usize> ToneControl<CH> {
     pub fn process(&mut self, mut frame: [f32; CH]) -> [f32; CH] {
         if self.counter == 0 {
             self.counter = STEP;
-            for b in 0..3 {
+            for b in 0..N {
                 let db = self.gain_db[b].next();
                 if db != self.applied[b] {
                     self.applied[b] = db;

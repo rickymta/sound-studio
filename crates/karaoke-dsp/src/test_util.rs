@@ -53,11 +53,18 @@ pub fn steepest(x: &[f32]) -> f32 {
     x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
 }
 
-/// The usual settings, but with every volume at 0 dB.
+/// The usual settings, but with every volume at 0 dB and no effect on the music.
 pub fn unity() -> crate::params::ParamStore {
     use crate::params::{ParamId, ParamStore};
     let params = ParamStore::new();
-    for id in [ParamId::VoiceGain, ParamId::MusicGain, ParamId::MasterGain] {
+    for id in [
+        ParamId::VoiceGain,
+        ParamId::MusicGain,
+        ParamId::MasterGain,
+        ParamId::MusicClarity,
+        ParamId::MusicWidth,
+        ParamId::MusicBass,
+    ] {
         params.set(id, 0.0);
     }
     params
