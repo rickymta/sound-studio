@@ -109,7 +109,7 @@ pub struct Leveler {
 
 const LEVEL_TARGET_DB: f32 = -16.0;
 /// Anything quieter is a pause and says nothing about the song.
-const LEVEL_PAUSE_DB: f32 = -50.0;
+const PAUSE_DB: f32 = -50.0;
 const LEVEL_RANGE_DB: (f32, f32) = (-12.0, 9.0);
 const LEVEL_UP_DB_S: f32 = 1.0;
 const LEVEL_DOWN_DB_S: f32 = 4.0;
@@ -136,7 +136,7 @@ impl Leveler {
         let level = self.loudness.db();
         let (wanted, up, down) = if !self.on {
             (0.0, LEVEL_OFF_DB_S, LEVEL_OFF_DB_S)
-        } else if level < LEVEL_PAUSE_DB {
+        } else if level < PAUSE_DB {
             return;
         } else {
             let (low, high) = LEVEL_RANGE_DB;
@@ -167,6 +167,8 @@ impl Leveler {
 /// Louder without louder peaks. Always 1 ms late, so that turning it on makes no jump.
 pub struct Booster {
     boost_db: f32,
+    /// How much of the boost a loud song does not get.
+    held_back_db: f32,
     loudness: Loudness,
     gain: Smoothed,
     counter: usize,
@@ -176,13 +178,17 @@ pub struct Booster {
 /// From here on more boost brings less and less, so that loud songs are not crushed.
 const BOOST_KNEE_DB: f32 = -12.0;
 const BOOST_SLOPE: f32 = 0.6;
+const HOLD_BACK_MS: f32 = 20.0;
+/// Slow, so that a loud song after a short pause does not start too loud.
+const LET_GO_MS: f32 = 3000.0;
 
 impl Booster {
     pub fn new(boost_db: f32) -> Self {
         Self {
             boost_db,
+            held_back_db: 0.0,
             loudness: Loudness::new(100.0),
-            gain: Smoothed::new(db_to_gain(boost_db), 60.0),
+            gain: Smoothed::new(db_to_gain(boost_db), 20.0),
             counter: 0,
             limiter: Limiter::with_ceiling(1.0),
         }
@@ -193,9 +199,21 @@ impl Booster {
     }
 
     fn adjust(&mut self) {
-        let over = (self.loudness.db() + self.boost_db - BOOST_KNEE_DB).max(0.0);
-        // Never less than what came in.
-        let boost = (self.boost_db - over * BOOST_SLOPE).max(0.0);
+        let level = self.loudness.db();
+        // A pause says nothing about the next song.
+        if level >= PAUSE_DB {
+            let over = (level + self.boost_db - BOOST_KNEE_DB).max(0.0);
+            // Never quieter than what came in.
+            let wanted = (over * BOOST_SLOPE).min(self.boost_db);
+            let ms = if wanted > self.held_back_db {
+                HOLD_BACK_MS
+            } else {
+                LET_GO_MS
+            };
+            let step = 1000.0 / (ms * STEPS_PER_SECOND);
+            self.held_back_db += (wanted - self.held_back_db) * step;
+        }
+        let boost = (self.boost_db - self.held_back_db).max(0.0);
         self.gain.set(db_to_gain(boost));
     }
 
@@ -284,6 +302,19 @@ mod tests {
         // A quiet song gets all of it, a loud one a part.
         assert!((boosted(-30.0) - 12.0).abs() < 0.3);
         assert!((3.0..9.0).contains(&boosted(-14.0)));
+    }
+
+    #[test]
+    fn a_loud_song_does_not_swell_up_after_a_pause() {
+        let mut x = Noise::new(9).block(2 * 48_000, -14.0);
+        x.extend([0.0; 2 * 96_000]);
+        x.extend(Noise::new(9).block(2 * 48_000, -14.0));
+        let mut b = Booster::new(6.0);
+        b.process(&mut x);
+        let start = 2 * (48_000 + 96_000);
+        let begin = rms_db(&x[start..start + 9600]);
+        let settled = rms_db(&x[start + 48_000..]);
+        assert!((begin - settled).abs() < 1.0, "{begin} {settled}");
     }
 
     #[test]

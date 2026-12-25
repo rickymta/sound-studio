@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { dialText, PARAMS, position } from '@/lib/params';
+import { dialText, initialValue, PARAMS, position } from '@/lib/params';
 import type { ParamKey } from '@/lib/types';
 import { useSession } from '@/stores/session';
 
@@ -15,7 +15,8 @@ interface FaderProps {
 export function Fader({ param, label, caption, vertical = false }: FaderProps) {
   const value = useSession((s) => s.app!.params[param]);
   const setParam = useSession((s) => s.setParam);
-  const { min, max, step, initial, unit } = PARAMS[param];
+  const initial = useSession((s) => initialValue(param, s.app!.mode));
+  const { min, max, step, unit } = PARAMS[param];
   const at = position(param, value);
   const origin = unit === 'signed' ? position(param, 0) : 0;
   const text = dialText(param, value);

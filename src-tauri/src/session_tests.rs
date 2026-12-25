@@ -19,6 +19,7 @@ struct World {
     windows_gain: f32,
     taken: bool,
     stolen: bool,
+    level: Level,
     rivals: Rivals,
     params: Option<Arc<ParamStore>>,
 }
@@ -129,7 +130,11 @@ impl Sound for FakeSound {
 }
 
 impl Routing for FakeRouting {
-    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
+    fn level(&self) -> Option<Level> {
+        let world = self.0.lock().unwrap();
+        world.taken.then_some(world.level)
+    }
+    fn take(&mut self, cable: &str, fallback: &str, level: Level) -> Result<(), TakeError> {
         assert_eq!(cable, "cable-in");
         let mut world = self.0.lock().unwrap();
         if world.no_guard {
@@ -139,6 +144,7 @@ impl Routing for FakeRouting {
             return Err(TakeError::Refused);
         }
         world.taken = true;
+        world.level = level;
         world.log.push(format!("take {fallback}"));
         Ok(())
     }
@@ -844,4 +850,68 @@ fn music_presets_are_kept_apart_from_voice_presets() {
     let state = rig.session.state();
     assert_eq!(state.music_preset_id, None);
     assert_eq!(state.preset_id.as_deref(), Some("karaoke"));
+}
+
+#[test]
+fn listening_never_comes_back_louder_than_it_was() {
+    let mut rig = rig();
+    let set = |rig: &Rig, volume, mute| rig.world.lock().unwrap().level = Level { volume, mute };
+    let level = |rig: &Rig| {
+        let level = rig.world.lock().unwrap().level;
+        (level.volume, level.mute)
+    };
+    let now = Instant::now();
+    rig.session.set_mode(Mode::Listen).unwrap();
+    rig.session.start().unwrap();
+    assert_eq!(level(&rig), (1.0, false));
+    set(&rig, 0.2, true);
+    rig.session.on_sleep();
+    rig.session.on_wake(now);
+    rig.session.tick(now);
+    assert!(rig.session.state().running);
+    assert_eq!(level(&rig), (0.2, true));
+    // Also after sign-in, even when the app was simply killed.
+    set(&rig, 0.3, false);
+    rig.session.tick(now + Duration::from_secs(2));
+    let mut rig = rig.reopen();
+    rig.session.listen_when_ready(now);
+    rig.session.tick(now);
+    assert_eq!(level(&rig), (0.3, false));
+    // Turned on by hand it is never mute, and a singer starts from the top.
+    set(&rig, 0.3, true);
+    rig.session.stop();
+    rig.session.start().unwrap();
+    assert_eq!(level(&rig), (0.3, false));
+    rig.session.stop();
+    rig.session.set_mode(Mode::Sing).unwrap();
+    rig.session.start().unwrap();
+    assert_eq!(level(&rig), (1.0, false));
+}
+
+#[test]
+fn a_device_that_comes_and_goes_after_sign_in_is_opened_again() {
+    let mut rig = rig();
+    let now = Instant::now();
+    let at = |s| now + Duration::from_secs(s);
+    rig.world.lock().unwrap().refuse_take = true;
+    rig.session.listen_when_ready(now);
+    rig.session.tick(at(0));
+    assert!(rig.has(Notice::PolicyFailed));
+    rig.world.lock().unwrap().refuse_take = false;
+    rig.session.tick(at(2));
+    assert!(rig.session.state().running && !rig.has(Notice::PolicyFailed));
+
+    let lose = |rig: &mut Rig, s| {
+        let mut world = rig.world.lock().unwrap();
+        world.events.push(EngineEvent::OutputLost);
+        drop(world);
+        rig.session.tick(at(s));
+        rig.session.tick(at(s + 2));
+    };
+    lose(&mut rig, 10);
+    assert!(rig.session.state().running && !rig.has(Notice::OutputLost));
+    // Later a lost output stays off, as always.
+    rig.session.tick(at(61));
+    lose(&mut rig, 70);
+    assert!(!rig.session.state().running && rig.has(Notice::OutputLost));
 }

@@ -1,4 +1,4 @@
-import type { ParamKey, Params } from './types';
+import type { Mode, ParamKey, Params } from './types';
 
 /** How a value is shown: position 0–100, signed tone step, percent, seconds, or 0–10. */
 type Unit = 'level' | 'signed' | 'percent' | 'seconds' | 'steps' | 'switch';
@@ -82,6 +82,14 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   masterGain: level(6, -6),
   antiHowlOn: toggle(1),
 };
+
+/** How loud the music starts when only listening; see `Settings` in src-tauri/src/store.rs. */
+export const LISTENING = { musicGain: 0, musicBoost: 3 };
+
+export function initialValue(key: ParamKey, mode: Mode): number {
+  if (mode === 'listen' && (key === 'musicGain' || key === 'musicBoost')) return LISTENING[key];
+  return PARAMS[key].initial;
+}
 
 export function defaultParams(): Params {
   return Object.fromEntries(Object.entries(PARAMS).map(([k, p]) => [k, p.initial])) as Params;

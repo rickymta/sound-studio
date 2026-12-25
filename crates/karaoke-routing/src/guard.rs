@@ -52,10 +52,11 @@ pub fn run<E: Endpoints>(
         if attempt > 0 {
             std::thread::sleep(pause);
         }
-        if *command == Command::Restore && router.is_held() {
-            return true;
-        }
-        if router.restore().is_ok() {
+        let restored = match command {
+            Command::Watch(_) => router.restore(),
+            Command::Restore => router.restore_abandoned(),
+        };
+        if restored.is_ok() {
             if matches!(command, Command::Watch(_)) {
                 // A value left behind only makes the next sign-in find nothing to do.
                 let _ = disarm();

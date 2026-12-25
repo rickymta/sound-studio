@@ -15,8 +15,8 @@ use karaoke_dsp::params::{ParamId, ParamStore, by_key, db_to_gain};
 use serde::Serialize;
 
 use crate::store::{
-    Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values, all_values,
-    apply, builtin_presets, capture,
+    Level, Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values,
+    all_values, apply, builtin_presets, capture,
 };
 
 /// The error is a sentence for the user.
@@ -63,8 +63,11 @@ pub enum TakeError {
 }
 
 pub trait Routing: Send {
-    /// Makes the cable the default speaker; `fallback` is for when the old one is gone later.
-    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError>;
+    /// Makes the cable the default speaker, with its volume at `level`; `fallback` is for when
+    /// the old one is gone later.
+    fn take(&mut self, cable: &str, fallback: &str, level: Level) -> Result<(), TakeError>;
+    /// Where the volume keys have put the cable. `None` when it is not taken.
+    fn level(&self) -> Option<Level>;
     /// Gives the default speaker back. Harmless when it was not taken.
     fn restore(&mut self) -> Result<(), String>;
     /// False when nobody would give the speaker back after a crash and that cannot be mended.
@@ -424,6 +427,29 @@ impl Session {
         }
     }
 
+    /// Where the volume starts. A singer turns sound on by hand and starts from the top; listening
+    /// also starts by itself, and must not be louder than it was.
+    fn first_level(&self) -> Level {
+        let level = match self.settings.mode {
+            Mode::Listen => self.settings.listening_level,
+            Mode::Sing => Level::default(),
+        };
+        Level {
+            mute: level.mute && self.listen_until.is_some(),
+            ..level
+        }
+    }
+
+    fn keep_level(&mut self) {
+        if self.settings.mode == Mode::Listen
+            && let Some(level) = self.routing.level()
+            && level != self.settings.listening_level
+        {
+            self.settings.listening_level = level;
+            self.save_soon();
+        }
+    }
+
     fn turn_on(&mut self) -> Reply {
         if self.sound.is_some() {
             return Ok(());
@@ -452,7 +478,10 @@ impl Session {
 
         // Only now, so that a device that does not open leaves Windows as it was.
         self.trouble = Trouble::default();
-        match self.routing.take(&cable.input_id, &output_id) {
+        match self
+            .routing
+            .take(&cable.input_id, &output_id, self.first_level())
+        {
             Ok(()) => self.restore_pending = false,
             Err(TakeError::Refused) => self.trouble.policy_failed = true,
             Err(TakeError::NoGuard) => {
@@ -475,8 +504,14 @@ impl Session {
     pub fn stop(&mut self) {
         self.listen_until = None;
         self.listen_on_wake = false;
+        self.halt();
+    }
+
+    /// Turns sound off, but not the wish to listen once the devices are there.
+    fn halt(&mut self) {
         self.record_end();
         if let Some(sound) = self.sound.take() {
+            self.keep_level();
             sound.stop();
             self.give_back();
         }
@@ -812,21 +847,31 @@ impl Session {
                     self.trouble.guard_lost = true;
                     return None;
                 }
+                self.keep_level();
                 self.trouble.rivals = self.audio.rivals();
                 self.trouble.default_taken = !self.trouble.policy_failed && !self.routing.is_ours();
-            } else {
-                if self.restore_pending {
-                    self.give_back();
-                }
-                if let Some(until) = self.listen_until
-                    && (self.turn_on().is_ok() || now >= until)
-                {
-                    self.listen_until = None;
-                    self.trouble.listen_failed = self.sound.is_none();
-                }
+            } else if self.restore_pending {
+                self.give_back();
+            }
+            if let Some(until) = self.listen_until {
+                self.try_to_listen(now >= until);
             }
         }
         meters
+    }
+
+    /// Soon after sign-in a device may come and go, so one success is not yet the end.
+    fn try_to_listen(&mut self, last_time: bool) {
+        if self.trouble.policy_failed && !last_time {
+            self.halt();
+        }
+        if self.sound.is_none() {
+            let _ = self.turn_on();
+        }
+        if last_time {
+            self.listen_until = None;
+            self.trouble.listen_failed = self.sound.is_none();
+        }
     }
 
     fn on_event(&mut self, event: EngineEvent, now: Instant) {
@@ -838,12 +883,12 @@ impl Session {
             }
             // No other output is chosen by itself: sudden sound from speakers can howl.
             EngineEvent::OutputLost => {
-                self.stop();
+                self.halt();
                 self.trouble.output_lost = true;
                 self.refresh_devices();
             }
             EngineEvent::MusicLost => {
-                self.stop();
+                self.halt();
                 self.trouble.music_lost = true;
                 self.refresh_devices();
             }

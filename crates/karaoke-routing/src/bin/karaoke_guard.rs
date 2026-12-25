@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use karaoke_routing::guard::{Command, run};
-use karaoke_routing::{Router, WindowsEndpoints, disarm_runonce, state_file};
+use karaoke_routing::{Router, WindowsEndpoints, arm_runonce, disarm_runonce, state_file};
 
 /// Together 30 s, enough for the audio service to start after sign-in.
 const TRIES: u32 = 60;
@@ -20,6 +20,13 @@ fn main() -> ExitCode {
     };
     let router = Router::new(WindowsEndpoints, state_file());
     if run(&command, &router, disarm_runonce, TRIES, PAUSE) {
+        // Windows has just used up the entry, but the running app still needs it.
+        if command == Command::Restore
+            && router.is_held()
+            && let Ok(own) = std::env::current_exe()
+        {
+            let _ = arm_runonce(&own);
+        }
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

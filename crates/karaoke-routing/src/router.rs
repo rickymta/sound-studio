@@ -12,6 +12,8 @@ pub enum Restored {
     NothingSaved,
     /// At least one role was on a speaker the user picked meanwhile; it was kept.
     UserChanged,
+    /// A running app holds the speakers.
+    InUse,
 }
 
 pub struct Router<E: Endpoints> {
@@ -116,6 +118,15 @@ impl<E: Endpoints> Router<E> {
     ///
     /// On an error the state file is kept, so calling again can still succeed.
     pub fn restore(&self) -> Result<Restored, RouteError> {
+        self.restore_unless(|_| false)
+    }
+
+    /// Like `restore`, but leaves the speakers alone while the process that took them runs.
+    pub fn restore_abandoned(&self) -> Result<Restored, RouteError> {
+        self.restore_unless(|route| route.holder.is_some_and(guard::is_running))
+    }
+
+    fn restore_unless(&self, keep: impl Fn(&SavedRoute) -> bool) -> Result<Restored, RouteError> {
         if !self.state_file.try_exists().unwrap_or(true) {
             return Ok(Restored::NothingSaved);
         }
@@ -124,6 +135,7 @@ impl<E: Endpoints> Router<E> {
         let restored = match state::load(&self.state_file)? {
             Loaded::Missing => return Ok(Restored::NothingSaved),
             Loaded::Corrupt => self.restore_unknown()?,
+            Loaded::Valid(route) if keep(&route) => return Ok(Restored::InUse),
             Loaded::Valid(route) => self.restore_saved(&route)?,
         };
         std::fs::remove_file(&self.state_file)?;

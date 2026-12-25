@@ -23,7 +23,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   listenFailed: {
     tone: 'danger',
-    text: 'Chưa tự bật được Nghe nhạc vì loa chưa sẵn sàng. Hãy kiểm tra loa rồi bấm Bật tiếng.',
+    text: 'Chưa tự bật được Nghe nhạc. Hãy bấm Bật tiếng để thử lại và xem lý do.',
   },
   micLost: {
     tone: 'danger',

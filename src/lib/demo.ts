@@ -1,4 +1,4 @@
-import { clampParam, defaultParams, PARAMS } from './params';
+import { clampParam, defaultParams, LISTENING, PARAMS } from './params';
 import type {
   Api,
   AppState,
@@ -124,7 +124,7 @@ export function createDemo(): Api {
   let nextId = 1;
   let withWindows = false;
   const loudness: Record<Mode, Pick<Params, 'musicGain' | 'musicBoost'>> = {
-    listen: { musicGain: 0, musicBoost: 3 },
+    listen: LISTENING,
     sing: { musicGain: -8, musicBoost: 0 },
   };
 

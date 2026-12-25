@@ -264,6 +264,13 @@ describe('listening', () => {
     expect(screen.queryByRole('button', { name: 'Bật lại giọng' })).toBeNull();
   });
 
+  test('double click goes back to the music volume for listening', async () => {
+    await open({ mode: 'listen' });
+    fireEvent.doubleClick(slider('Âm lượng nhạc'));
+    fireEvent.doubleClick(slider('Mạnh mẽ'));
+    expect([slider('Âm lượng nhạc').value, slider('Mạnh mẽ').value]).toEqual(['0', '3']);
+  });
+
   test('the mode can be changed while sound is on', async () => {
     await open({ mode: 'listen', running: true, voiceOn: false });
     const radio = (name: string) => screen.getByRole('radio', { name });

@@ -43,6 +43,22 @@ pub enum Mode {
     Sing,
 }
 
+/// The volume Windows shows, 0 to 1, as the volume keys set it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub volume: f32,
+    pub mute: bool,
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            mute: false,
+        }
+    }
+}
+
 /// How loud the music is. Kept for each mode: what is right for listening drowns a voice.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +80,7 @@ pub struct Settings {
     /// The music loudness of the mode that is not chosen now; that of the other is in `params`.
     pub listening: MusicLoudness,
     pub singing: MusicLoudness,
+    pub listening_level: Level,
     pub params: Values,
     /// By device id.
     pub outputs: BTreeMap<String, OutputSettings>,
@@ -87,6 +104,7 @@ impl Default for Settings {
                 gain: specs()[ParamId::MusicGain as usize].default,
                 boost: specs()[ParamId::MusicBoost as usize].default,
             },
+            listening_level: Level::default(),
             params: Values::new(),
             outputs: BTreeMap::new(),
         }
@@ -294,8 +312,23 @@ impl Store {
     }
 
     pub fn load_settings(&self) -> Settings {
-        self.load(&self.settings_path(), |s: &Settings| s.version)
-            .unwrap_or_default()
+        let mut settings = self
+            .load(&self.settings_path(), |s: &Settings| s.version)
+            .unwrap_or_default();
+        // Before there were ten bands there were three.
+        for (old, bands) in [
+            ("musicLow", 1..=3),
+            ("musicMid", 4..=7),
+            ("musicHigh", 8..=10),
+        ] {
+            if let Some(gain) = settings.params.remove(old) {
+                for band in bands {
+                    let key = format!("musicEq{band}");
+                    settings.params.entry(key).or_insert(gain);
+                }
+            }
+        }
+        settings
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -495,6 +528,8 @@ mod tests {
         let settings = store.load_settings();
         assert_eq!(settings.mode, Mode::Sing);
         assert_eq!(settings.params["musicGain"], -3.0);
+        assert_eq!(settings.params["musicEq3"], 2.0);
+        assert!(!settings.params.contains_key("musicEq4"));
         assert_eq!(settings.music_preset_id.as_deref(), Some("natural"));
         let old = r#"{"version":1,"presets":[{"id":"user-1","name":"A","params":{}}]}"#;
         fs::write(dir.path().join("presets.json"), old).unwrap();

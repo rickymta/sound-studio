@@ -23,10 +23,11 @@ use windows::Win32::System::Power::{
     PowerUnregisterSuspendResumeNotification,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+    DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
 };
 
 use crate::session::{Audio, Rivals, Routing, Sound, TakeError};
+use crate::store::Level;
 
 pub struct RealAudio;
 
@@ -124,6 +125,8 @@ pub struct RealRouting {
     router: Router<WindowsEndpoints>,
     guard_exe: PathBuf,
     guard: Option<Child>,
+    /// The cable, while it is the default speaker.
+    taken: Option<String>,
 }
 
 impl RealRouting {
@@ -136,6 +139,7 @@ impl RealRouting {
             router: Router::new(WindowsEndpoints, state_file()),
             guard_exe: beside_app,
             guard: None,
+            taken: None,
         }
     }
 
@@ -170,7 +174,7 @@ impl RealRouting {
 }
 
 impl Routing for RealRouting {
-    fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
+    fn take(&mut self, cable: &str, fallback: &str, level: Level) -> Result<(), TakeError> {
         if !self.guard_exe.is_file() || arm_runonce(&self.guard_exe).is_err() {
             return Err(TakeError::NoGuard);
         }
@@ -182,12 +186,18 @@ impl Routing for RealRouting {
             let _ = self.restore();
             return Err(TakeError::Refused);
         }
-        // The keys start from the top; how loud it is depends on the app's own volume.
-        let _ = WindowsEndpoints.set_volume(cable, 1.0, false);
+        let _ = WindowsEndpoints.set_volume(cable, level.volume, level.mute);
+        self.taken = Some(cable.to_owned());
         Ok(())
     }
 
+    fn level(&self) -> Option<Level> {
+        let (volume, mute) = WindowsEndpoints.volume(self.taken.as_ref()?)?;
+        Some(Level { volume, mute })
+    }
+
     fn restore(&mut self) -> Result<(), String> {
+        self.taken = None;
         // On an error the guard and the entry at sign-in stay, as further chances.
         self.router.restore().map_err(|e| e.to_string())?;
         self.dismiss_guard();
@@ -215,6 +225,7 @@ impl Routing for RealRouting {
 pub enum Power {
     /// Just before the computer goes to sleep.
     Sleeps,
+    /// Somebody is there; Windows also wakes up alone at night, which does not count.
     Woke,
 }
 
@@ -238,7 +249,7 @@ unsafe extern "system" fn on_power(
 ) -> u32 {
     let power = match kind {
         PBT_APMSUSPEND => Some(Power::Sleeps),
-        PBT_APMRESUMEAUTOMATIC => Some(Power::Woke),
+        PBT_APMRESUMESUSPEND => Some(Power::Woke),
         _ => None,
     };
     if let Some(power) = power {
