@@ -22,6 +22,8 @@ pub(crate) fn flush(x: f32) -> f32 {
 
 pub mod biquad;
 pub mod compressor;
+// Its test uses a call that newer clippy versions object to.
+#[cfg_attr(test, allow(clippy::chunks_exact_to_as_chunks))]
 pub mod drift;
 pub mod duck;
 pub mod echo;

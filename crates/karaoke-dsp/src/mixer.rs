@@ -4,6 +4,7 @@ use crate::limiter::Limiter;
 use crate::params::{ParamId, ParamStore, db_to_gain};
 use crate::sanitize;
 use crate::smooth::{Ramp, Smoothed};
+use crate::voice::VoiceChain;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,7 +37,7 @@ impl MixFlags {
 pub struct Mixer {
     params: Arc<ParamStore>,
     flags: Arc<MixFlags>,
-    voice_gain: Smoothed,
+    voice: VoiceChain,
     music_gain: Smoothed,
     master: Smoothed,
     /// Windows' volume for voice and music; `None` until the first block.
@@ -51,7 +52,7 @@ impl Mixer {
     pub fn new(params: Arc<ParamStore>) -> Self {
         let gain = |id| Smoothed::new(db_to_gain(params.get(id)), 20.0);
         Self {
-            voice_gain: gain(ParamId::VoiceGain),
+            voice: VoiceChain::new(params.clone()),
             music_gain: gain(ParamId::MusicGain),
             master: gain(ParamId::MasterGain),
             external: None,
@@ -69,7 +70,6 @@ impl Mixer {
     /// are separate because the virtual cable may already have applied it to the music.
     pub fn process(&mut self, b: MixBuses<'_>, voice_ext: f32, music_ext: f32) {
         let gain = |id| db_to_gain(self.params.get(id));
-        self.voice_gain.set(gain(ParamId::VoiceGain));
         self.music_gain.set(gain(ParamId::MusicGain));
         self.master.set(gain(ParamId::MasterGain));
         let ext = [voice_ext, music_ext].map(|g| sanitize(g).clamp(0.0, 1.0));
@@ -79,19 +79,20 @@ impl Mixer {
         ramps[0].set(ext[0]);
         ramps[1].set(ext[1]);
 
-        for (((&mic, voice), music), mix) in b
-            .mic
+        debug_assert!([b.music.len(), b.voice.len(), b.mix.len()] == [b.mic.len() * 2; 3]);
+        self.voice.process(b.mic, b.voice);
+        for ((voice, music), mix) in b
+            .voice
+            .as_chunks::<2>()
+            .0
             .iter()
-            .zip(b.voice.as_chunks_mut::<2>().0)
             .zip(b.music.as_chunks_mut::<2>().0)
             .zip(b.mix.as_chunks_mut::<2>().0)
         {
-            let voice_gain = self.voice_gain.next();
             let music_gain = self.music_gain.next();
             let master = self.master.next();
             let [voice_ext, music_ext] = [ramps[0].next() * master, ramps[1].next() * master];
             for side in 0..2 {
-                voice[side] = sanitize(mic) * voice_gain;
                 music[side] = sanitize(music[side]) * music_gain;
                 mix[side] = voice[side] * voice_ext + music[side] * music_ext;
             }
@@ -147,12 +148,15 @@ mod tests {
 
     #[test]
     fn mixer_sums() {
+        // With every effect off the voice still loses its rumble; nothing else may change.
+        let mut low_cut = crate::biquad::Biquad::high_pass(80.0, 0.707);
         let mic = sine(1000.0, 0.2, 9600);
         let music = Noise::new(2).block(19_200, -20.0);
+        let expected_voice: Vec<f32> = mic.iter().map(|&x| low_cut.process(x)).collect();
         let out = run(&mut Mixer::new(plain()), &mic, &music, 128, (1.0, 1.0));
         for i in 48..9600 {
             for side in 0..2 {
-                let expected = mic[i - 48] + music[2 * (i - 48) + side];
+                let expected = expected_voice[i - 48] + music[2 * (i - 48) + side];
                 let got = out.mix[2 * i + side];
                 assert!(
                     (got - expected).abs() <= 1e-4,
