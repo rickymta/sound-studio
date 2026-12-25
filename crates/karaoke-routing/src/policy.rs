@@ -1,1 +1,319 @@
-//! Filled in by the plan's later tasks.
+//! The Windows calls: which speaker is the default, and changing it.
+
+use std::time::{Duration, Instant};
+
+use windows::Win32::Devices::FunctionDiscovery::{
+    PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
+};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{
+    DEVICE_STATE_ACTIVE, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole,
+    eMultimedia, eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
+};
+use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR};
+
+use crate::RouteError;
+
+/// The roles this app switches. Communications is left out on purpose: calls
+/// must keep using the speaker the user picked for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RouteRole {
+    Console,
+    Multimedia,
+}
+
+impl RouteRole {
+    pub const ALL: [Self; 2] = [Self::Console, Self::Multimedia];
+}
+
+pub trait Endpoints {
+    fn default_render(&self, r: RouteRole) -> Option<String>;
+    /// Whether the device is present and usable right now.
+    fn exists(&self, id: &str) -> bool;
+    fn set_default(&self, id: &str, r: RouteRole) -> Result<(), RouteError>;
+    /// Level (0 to 1) and mute.
+    fn volume(&self, id: &str) -> Option<(f32, bool)>;
+    fn set_volume(&self, id: &str, scalar: f32, mute: bool) -> Result<(), RouteError>;
+    /// The first usable speaker that is neither CABLE nor FxSound.
+    fn first_real_render(&self) -> Option<String>;
+    /// Whether the device belongs to VB-CABLE. Needed when the state file is
+    /// corrupt, because the cable's id is then unknown.
+    fn is_cable(&self, id: &str) -> bool;
+}
+
+pub struct WindowsEndpoints;
+
+impl RouteRole {
+    fn native(self) -> ERole {
+        match self {
+            Self::Console => eConsole,
+            Self::Multimedia => eMultimedia,
+        }
+    }
+}
+
+/// Undocumented, but unchanged since Windows 7 and used by every tool that
+/// switches speakers. Only the position of `SetDefaultEndpoint` matters; the ten
+/// methods before it are placeholders and must never be called.
+#[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: IUnknown {
+    fn reserved1(&self) -> HRESULT;
+    fn reserved2(&self) -> HRESULT;
+    fn reserved3(&self) -> HRESULT;
+    fn reserved4(&self) -> HRESULT;
+    fn reserved5(&self) -> HRESULT;
+    fn reserved6(&self) -> HRESULT;
+    fn reserved7(&self) -> HRESULT;
+    fn reserved8(&self) -> HRESULT;
+    fn reserved9(&self) -> HRESULT;
+    fn reserved10(&self) -> HRESULT;
+    fn set_default_endpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+}
+
+const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// How long Windows may take to report a new default speaker.
+const SWITCH_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// COM on the current thread, for as long as this lives.
+struct Com {
+    entered: bool,
+}
+
+impl Com {
+    fn enter() -> Self {
+        // SAFETY: paired with the call in `drop` on the same thread, as `Com` never
+        // leaves the function that made it. A thread already in the other mode
+        // reports an error, needs no pairing, and works for these calls too.
+        Self {
+            entered: unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok(),
+        }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.entered {
+            // SAFETY: see `enter`.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Runs `f` with the device list; every COM object it makes is gone before COM is left.
+fn with_devices<T>(
+    f: impl FnOnce(&IMMDeviceEnumerator) -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    let _com = Com::enter();
+    // SAFETY: COM is initialised on this thread.
+    let devices = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
+    f(&devices)
+}
+
+fn device_id(device: &IMMDevice) -> windows::core::Result<String> {
+    // SAFETY: Windows returns a NUL-terminated string that the caller frees.
+    unsafe {
+        let raw = device.GetId()?;
+        let id = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast()));
+        Ok(id?)
+    }
+}
+
+/// The device's own name and that of the hardware or driver behind it.
+fn names(device: &IMMDevice) -> windows::core::Result<[String; 2]> {
+    // SAFETY: plain COM calls; the returned values free themselves.
+    unsafe {
+        let store = device.OpenPropertyStore(STGM_READ)?;
+        Ok([
+            store.GetValue(&PKEY_Device_FriendlyName)?.to_string(),
+            store
+                .GetValue(&PKEY_DeviceInterface_FriendlyName)?
+                .to_string(),
+        ])
+    }
+}
+
+fn is_cable_name(names: &[String; 2]) -> bool {
+    // The driver's name stays when the user renames the device.
+    names
+        .iter()
+        .any(|n| n.contains("VB-Audio") && n.to_lowercase().contains("cable"))
+}
+
+fn is_fxsound_name(names: &[String; 2]) -> bool {
+    names.iter().any(|n| n.to_lowercase().contains("fxsound"))
+}
+
+fn endpoint_volume(
+    devices: &IMMDeviceEnumerator,
+    id: &str,
+) -> windows::core::Result<IAudioEndpointVolume> {
+    // SAFETY: COM is initialised by `with_devices`, and the id outlives the call.
+    unsafe {
+        devices
+            .GetDevice(&HSTRING::from(id))?
+            .Activate(CLSCTX_ALL, None)
+    }
+}
+
+impl WindowsEndpoints {
+    /// The first active speaker whose names satisfy `wanted`.
+    fn find(wanted: impl Fn(&[String; 2]) -> bool) -> Option<String> {
+        with_devices(|devices| {
+            // SAFETY: plain COM calls on objects that are alive.
+            unsafe {
+                let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+                for index in 0..list.GetCount()? {
+                    // One unreadable device must not hide the others.
+                    if let Ok(device) = list.Item(index)
+                        && names(&device).is_ok_and(|n| wanted(&n))
+                    {
+                        return device_id(&device).map(Some);
+                    }
+                }
+                Ok(None)
+            }
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// The speaker side of VB-CABLE, if it is installed and enabled.
+    pub fn find_cable(&self) -> Option<String> {
+        // Newer versions add a second one, "CABLE In 16ch"; prefer the usual one.
+        Self::find(|n| is_cable_name(n) && n[0].starts_with("CABLE Input"))
+            .or_else(|| Self::find(is_cable_name))
+    }
+}
+
+impl Endpoints for WindowsEndpoints {
+    fn default_render(&self, r: RouteRole) -> Option<String> {
+        // SAFETY: plain COM call on an object that is alive.
+        with_devices(|devices| unsafe {
+            device_id(&devices.GetDefaultAudioEndpoint(eRender, r.native())?)
+        })
+        .ok()
+    }
+
+    fn exists(&self, id: &str) -> bool {
+        // SAFETY: plain COM calls; the id outlives them.
+        with_devices(|devices| unsafe { devices.GetDevice(&HSTRING::from(id))?.GetState() })
+            .is_ok_and(|state| state == DEVICE_STATE_ACTIVE)
+    }
+
+    fn set_default(&self, id: &str, r: RouteRole) -> Result<(), RouteError> {
+        {
+            let _com = Com::enter();
+            // SAFETY: COM is initialised, the interface is declared as Windows lays it
+            // out, and the id is NUL-terminated and outlives the call.
+            unsafe {
+                let policy: IPolicyConfig =
+                    CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
+                let id = HSTRING::from(id);
+                policy
+                    .set_default_endpoint(PCWSTR(id.as_ptr()), r.native())
+                    .ok()?;
+            }
+        }
+        // The interface is undocumented: believe the result, not the return value.
+        let deadline = Instant::now() + SWITCH_TIMEOUT;
+        while self.default_render(r).as_deref() != Some(id) {
+            if Instant::now() >= deadline {
+                return Err(RouteError::SwitchIgnored);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    fn volume(&self, id: &str) -> Option<(f32, bool)> {
+        with_devices(|devices| {
+            let volume = endpoint_volume(devices, id)?;
+            // SAFETY: plain COM calls on an object that is alive.
+            unsafe {
+                Ok((
+                    volume.GetMasterVolumeLevelScalar()?,
+                    volume.GetMute()?.as_bool(),
+                ))
+            }
+        })
+        .ok()
+    }
+
+    fn set_volume(&self, id: &str, scalar: f32, mute: bool) -> Result<(), RouteError> {
+        with_devices(|devices| {
+            let volume = endpoint_volume(devices, id)?;
+            // SAFETY: plain COM calls; a null event context is allowed.
+            unsafe {
+                volume.SetMasterVolumeLevelScalar(scalar.clamp(0.0, 1.0), std::ptr::null())?;
+                volume.SetMute(mute, std::ptr::null())
+            }
+        })?;
+        Ok(())
+    }
+
+    fn first_real_render(&self) -> Option<String> {
+        Self::find(|n| !is_cable_name(n) && !is_fxsound_name(n))
+    }
+
+    fn is_cable(&self, id: &str) -> bool {
+        // SAFETY: plain COM call; the id outlives it.
+        with_devices(|devices| names(&unsafe { devices.GetDevice(&HSTRING::from(id)) }?))
+            .is_ok_and(|n| is_cable_name(&n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(device: &str, driver: &str) -> [String; 2] {
+        [device.into(), driver.into()]
+    }
+
+    #[test]
+    fn cable_is_known_by_its_driver_even_when_renamed() {
+        let driver = "VB-Audio Virtual Cable";
+        assert!(is_cable_name(&pair(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            driver
+        )));
+        assert!(is_cable_name(&pair("Karaoke", driver)));
+        assert!(!is_cable_name(&pair(
+            "Speakers (Cable Matters USB)",
+            "Cable Matters USB"
+        )));
+        assert!(!is_cable_name(&pair(
+            "Speakers",
+            "High Definition Audio Device"
+        )));
+    }
+
+    /// Only creates the object; changes nothing.
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn windows_still_has_the_undocumented_interface() {
+        let _com = Com::enter();
+        // SAFETY: COM is initialised, and no method of the interface is called.
+        let policy: windows::core::Result<IPolicyConfig> =
+            unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) };
+        policy.unwrap();
+    }
+
+    #[test]
+    fn fxsound_is_known_by_either_name() {
+        assert!(is_fxsound_name(&pair(
+            "FxSound Speakers",
+            "FxSound Audio Enhancer"
+        )));
+        assert!(!is_fxsound_name(&pair(
+            "Speakers",
+            "High Definition Audio Device"
+        )));
+    }
+}
