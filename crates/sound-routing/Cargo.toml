@@ -1,13 +1,13 @@
 [package]
-name = "karaoke-routing"
+name = "sound-routing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "karaoke-guard"
-path = "src/bin/karaoke_guard.rs"
+name = "sound-guard"
+path = "src/bin/sound_guard.rs"
 
 [dependencies]
 dirs.workspace = true

@@ -13,7 +13,7 @@ use crate::RouteError;
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 /// Windows ignores longer commands in this key.
 const MAX_COMMAND: usize = 260;
-const VALUE: &str = "KaraokeStudioRestore";
+const VALUE: &str = "SoundStudioRestore";
 
 /// Asks Windows to run `guard --restore` once, when this user next signs in.
 pub fn arm_runonce(guard: &Path) -> Result<(), RouteError> {
@@ -68,10 +68,10 @@ mod tests {
 
     #[test]
     fn command_quotes_the_path() {
-        let path = Path::new(r"C:\Program Files\Karaoke Studio\karaoke-guard.exe");
+        let path = Path::new(r"C:\Program Files\Sound Studio\sound-guard.exe");
         assert_eq!(
             command(path).unwrap(),
-            r#""C:\Program Files\Karaoke Studio\karaoke-guard.exe" --restore"#
+            r#""C:\Program Files\Sound Studio\sound-guard.exe" --restore"#
         );
     }
 
@@ -84,7 +84,7 @@ mod tests {
     /// Uses a key of its own; the real RunOnce key is never touched by tests.
     #[test]
     fn value_is_written_and_deleted() {
-        let key = format!(r"Software\KaraokeStudioTest-{}", std::process::id());
+        let key = format!(r"Software\SoundStudioTest-{}", std::process::id());
         let read = || {
             let mut buffer = [0_u16; 64];
             let mut bytes = size_of_val(&buffer) as u32;

@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    karaokestudio_lib::run()
+    soundstudio_lib::run()
 }

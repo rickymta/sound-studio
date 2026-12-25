@@ -1,6 +1,6 @@
 //! Checks of the built guard program that change nothing on the computer.
 
-const GUARD: &str = env!("CARGO_BIN_EXE_karaoke-guard");
+const GUARD: &str = env!("CARGO_BIN_EXE_sound-guard");
 
 #[test]
 fn shows_no_console_window() {

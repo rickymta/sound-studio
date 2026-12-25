@@ -193,7 +193,7 @@ export function createDemo(): Api {
     const { startedAt, last } = state.recording;
     if (startedAt === null) return last;
     const result = {
-      folder: 'C:\\Users\\ricky\\Music\\KaraokeStudio\\2026-12-25 20-15-00',
+      folder: 'C:\\Users\\ban\\Music\\SoundStudio\\2026-12-25 20-15-00',
       seconds: (Date.now() - startedAt) / 1000,
       dropped: 0,
     };

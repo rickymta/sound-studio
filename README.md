@@ -1,49 +1,188 @@
-# KaraokeStudio
+# SoundStudio
 
-Hát karaoke trên Windows với nhạc từ bất kỳ app nào: YouTube, Spotify, trình phát video. App thu micro, thêm echo, vang, chỉnh âm sắc, trộn với nhạc rồi phát ra loa bạn chọn. Khi không hát, chế độ Nghe nhạc làm đẹp mọi tiếng của máy mà không mở micro.
+Phần mềm âm thanh cho Windows, gồm hai việc trong một app:
 
-- Hướng dẫn sử dụng: [docs/huong-dan.md](docs/huong-dan.md)
-- Độ trễ đã đo: [docs/latency.md](docs/latency.md)
-- Kết quả kiểm tra trên máy thật: [docs/kiem-tra.md](docs/kiem-tra.md)
+- **Nghe nhạc:** làm đẹp và làm to mọi tiếng của máy, từ YouTube, Spotify, phim, game. Không mở micro.
+- **Hát:** thu micro, thêm echo, vang, nén, chỉnh âm sắc, trộn với nhạc đang phát từ bất kỳ app nào rồi đưa ra loa bạn chọn.
 
-## Cần có
+Miễn phí, mã nguồn mở, không quảng cáo, không cần tài khoản, không gửi dữ liệu đi đâu.
 
-- Windows 10 hoặc 11, 64-bit
-- [VB-CABLE](https://vb-audio.com/Cable/), cài riêng; app không kèm và không tự cài
+**Mục lục:** [Cài đặt](#cài-đặt) · [Bắt đầu nhanh](#bắt-đầu-nhanh) · [Âm lượng](#âm-lượng) · [Nghe nhạc](#nghe-nhạc) · [Hát](#hát) · [Mẫu](#mẫu) · [Thu âm](#thu-âm) · [Chạy nền](#chạy-nền) · [Cách hoạt động](#cách-hoạt-động) · [Khi có trục trặc](#khi-có-trục-trặc) · [Giới hạn](#giới-hạn-đã-biết) · [Phát triển](#phát-triển)
 
-## Chạy từ mã nguồn
+## Cài đặt
 
-Cần Rust 1.90 trở lên, Node.js, pnpm và bộ công cụ C++ của Visual Studio.
+Cần Windows 10 hoặc 11, bản 64-bit.
+
+1. Cài [VB-CABLE](https://vb-audio.com/Cable/) rồi **khởi động lại máy**. Đây là "sợi dây ảo" đưa tiếng của các app khác vào SoundStudio. VB-CABLE là phần mềm riêng của VB-Audio; SoundStudio không kèm và không tự cài.
+2. Tải `SoundStudio_x.y.z_windows-x64-setup.exe` ở trang [Releases](https://github.com/rickymta/sound-studio/releases) và chạy.
+3. Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Bấm **More info → Run anyway** nếu bạn tải từ đúng trang trên. Muốn chắc hơn, so mã SHA-256 với `SHA256SUMS.txt` đi kèm bản phát hành:
+
+   ```powershell
+   Get-FileHash .\SoundStudio_0.0.1_windows-x64-setup.exe
+   ```
+
+4. Nếu đang dùng **FxSound**, hãy thoát hẳn và tắt mục tự mở cùng Windows của nó. Hai app sẽ giành nhau loa mặc định.
+
+## Bắt đầu nhanh
+
+1. Mở SoundStudio. App vào **Nghe nhạc** và tự bật tiếng.
+2. Ở ô **Loa**, chọn loa hoặc tai nghe của bạn. **Thử loa** phát một tiếng ngắn để biết đúng thiết bị chưa; nút này chỉ dùng được khi đang tắt tiếng.
+3. Mở nhạc ở app bất kỳ.
+4. Muốn hát, bấm **Hát** rồi chọn **Micro**.
+
+Khi bật tiếng, app chuyển loa mặc định của Windows sang **CABLE Input**. Khi tắt tiếng hoặc thoát, app trả lại loa cũ.
+
+## Âm lượng
+
+Chỉ có **một** âm lượng. Thanh **Tổng**, phím âm lượng trên bàn phím và âm lượng của loa trong Windows luôn là cùng một số.
+
+- Kéo thanh, hoặc trỏ chuột vào rồi **lăn chuột** (mỗi nấc 2).
+- Phím tắt tiếng làm im cả giọng lẫn nhạc.
+- Mỗi loa giữ mức riêng do Windows nhớ. Tắt app thì loa giữ nguyên mức vừa chỉnh.
+
+> App khuếch đại thêm nên cùng một con số sẽ to hơn khi không dùng app. Lần đầu, hãy để tai nghe xa tai rồi tăng dần.
+
+## Nghe nhạc
+
+Khung **Nhạc** xử lý mọi tiếng của máy. Công tắc **Làm đẹp nhạc** tắt hết hiệu ứng để bạn so với tiếng gốc.
+
+| Mục | Tác dụng |
+| --- | --- |
+| Trong trẻo | Thêm chi tiết ở dải cao |
+| Không gian | Thêm chút vang như trong phòng |
+| Rộng | Tách hai bên trái phải |
+| Trầm sâu | Tăng tiếng trầm quanh 80 Hz |
+| Mạnh mẽ | Làm nhạc to hơn mà không vỡ tiếng |
+| 10 dải từ 31 Hz đến 16 kHz | Chỉnh từng dải, tối đa 12 dB mỗi chiều |
+| Tự cân độ to | Kéo các bài về cùng độ to, thay đổi chậm. Nên tắt khi nghe nhạc cổ điển hoặc xem phim |
+| Tông | Nâng hoặc hạ tông nhạc, tối đa 6 nửa cung |
+
+**Âm lượng nhạc** và **Mạnh mẽ** được nhớ riêng cho Nghe nhạc và Hát, để khi hát nhạc không át giọng.
+
+## Hát
+
+| Mục | Tác dụng |
+| --- | --- |
+| Lọc ồn | Bớt tiếng ồn khi bạn không hát |
+| Nén | Giữ giọng đều, chỗ nhỏ rõ hơn, chỗ to bớt gắt |
+| Âm sắc | Trầm, Trung, Cao của giọng |
+| Echo | Tiếng nhắc lại: độ lớn, khoảng cách, số lần lặp |
+| Vang | Như hát trong phòng: độ lớn, cỡ phòng |
+| Tự nhỏ khi hát | Hạ nhạc xuống mỗi khi bạn cất giọng |
+| Chống hú | Tự hạ giọng khi loa bắt đầu hú |
+| Luôn dùng chung loa | Cho app khác phát cùng loa khi hát, đổi lại giọng trễ hơn |
+
+Nhấp đúp vào một thanh để về mức ban đầu (trừ thanh Tổng).
+
+### Để giọng về tai nhanh
+
+- Dùng micro và loa hoặc tai nghe **có dây**. Bluetooth chậm, khó hát đúng nhịp.
+- Tắt **Luôn dùng chung loa** và đóng các app đang phát ra cùng thiết bị.
+
+Số đo trên một máy thật, từ loa đến micro: 16 ms với tai nghe USB do app giữ riêng, 21 ms với loa bo mạch chủ dùng chung, 71 ms với chính tai nghe USB đó khi dùng chung. Chi tiết ở [docs/latency.md](docs/latency.md).
+
+### Để không bị hú
+
+- Để micro xa loa và không hướng vào loa. Đeo tai nghe thì hầu như không hú.
+- Tăng âm lượng từ từ. Bắt đầu hú thì giảm **Âm lượng** giọng trước.
+- Giữ **Chống hú** bật khi dùng loa ngoài. App nhớ mục này riêng cho từng loa.
+
+## Mẫu
+
+- **Giọng:** Phòng thu, Karaoke, Ballad, Sân khấu.
+- **Nhạc:** Tự nhiên, Pop, Bolero, Trầm mạnh, Lời thoại.
+
+Chỉnh xong bấm **Lưu mẫu** để giữ mẫu của riêng bạn. Mẫu chỉ đổi chất âm, không đổi âm lượng.
+
+## Thu âm
+
+Bấm **Thu âm** khi đang bật tiếng. Mỗi lần thu là một thư mục trong `Nhạc\SoundStudio`, có ba file khớp nhau:
+
+- `giong.wav`: chỉ giọng, đã có hiệu ứng
+- `nhac.wav`: chỉ nhạc
+- `tron.wav`: cả hai
+
+Mức thu không đổi theo âm lượng loa.
+
+## Chạy nền
+
+- Đóng cửa sổ thì tiếng **vẫn chạy**, app nằm ở khay cạnh đồng hồ. Muốn tắt hẳn, bấm chuột phải vào biểu tượng rồi chọn **Thoát**.
+- **Mở cùng Windows** cho app chạy ẩn sau khi đăng nhập và tự bật Nghe nhạc.
+- Máy ngủ dậy thì Nghe nhạc tự bật lại. Đang hát thì không, để micro không bất ngờ gây hú.
+- Cảnh báo hiện ở góc phải dưới và tự ẩn. Trỏ chuột vào để giữ lại.
+
+## Cách hoạt động
+
+```text
+YouTube, Spotify, game…  →  CABLE Input  →  CABLE Output  →  hiệu ứng nhạc ─┐
+                                                                            ├→  trộn  →  chặn đỉnh  →  loa bạn chọn
+Micro (chỉ khi Hát)      ────────────────────────────────→  hiệu ứng giọng ─┘
+```
+
+Khi tiếng đang bật, một chương trình nhỏ tên `sound-guard` chạy kèm. Nếu app bị tắt đột ngột, nó trả lại loa mặc định ngay. Nếu mất điện, nó làm việc đó ở lần đăng nhập kế tiếp.
+
+Cài đặt và mẫu nằm ở `%APPDATA%\SoundStudio`. App không có phần nào gửi dữ liệu qua mạng.
+
+## Khi có trục trặc
+
+**Không nghe thấy nhạc.** App phát nhạc có thể đang chọn riêng một loa. Mở Cài đặt Windows → Hệ thống → Âm thanh → Bộ trộn âm lượng, đặt app đó về "Mặc định".
+
+**App báo không tự chuyển được loa.** Bấm biểu tượng loa trên thanh tác vụ và chọn **CABLE Input**. Dùng xong nhớ chọn lại loa cũ.
+
+**Thoát app rồi mà máy im tiếng.** Loa mặc định vẫn là CABLE Input. Mở lại SoundStudio rồi chọn **Thoát** ở khay, hoặc tự chọn loa trên thanh tác vụ.
+
+**Báo một app khác đã giành lại loa.** Thường là FxSound hoặc phần mềm của tai nghe. Thoát app đó rồi bấm **Chuyển lại**.
+
+**Đèn Giọng không nhảy.** Kiểm tra nút tắt tiếng trên micro, và mục Cài đặt Windows → Quyền riêng tư → Micro.
+
+**App khác bỗng không ra tiếng khi đang hát.** App đang giữ riêng loa nên chỉ tiếng đi qua CABLE mới nghe được. Bật **Luôn dùng chung loa** nếu cần cả hai.
+
+**Đang gọi Zoom mà người bên kia nghe thấy nhạc.** App gọi đang dùng CABLE Output làm micro. Hãy chọn micro thật.
+
+## Giới hạn đã biết
+
+- Đây là bản đầu tiên, mới được dùng thử trên một máy. Những gì đã và chưa kiểm tra trên máy thật được ghi ở [docs/kiem-tra.md](docs/kiem-tra.md).
+- Chỉ có bản Windows 64-bit, giao diện tiếng Việt, và chưa tự cập nhật.
+- Bộ cài chưa có chữ ký số.
+- Khi đổi tông, nhạc trễ thêm một chút nên hình trên YouTube có thể đi trước tiếng.
+- Luồng âm thanh mở liên tục có thể khiến máy không tự ngủ. Tắt tiếng trước khi để máy nghỉ.
+
+Gặp lỗi hoặc có góp ý, hãy mở [issue](https://github.com/rickymta/sound-studio/issues) và ghi rõ tên micro, loa và phiên bản Windows.
+
+## Phát triển
+
+Cần Rust 1.90 trở lên, Node.js, pnpm 9 và bộ công cụ C++ của Visual Studio.
 
 ```powershell
 pnpm install
-pnpm app:dev
+pnpm app:dev      # chạy app
+pnpm app:build    # tạo bộ cài trong target/release/bundle/nsis
+pnpm dev          # chỉ giao diện, trong trình duyệt, dữ liệu giả, không phát tiếng
 ```
 
-Tạo bộ cài (nằm trong `target/release/bundle/nsis`):
+Kiểm tra trước khi gửi thay đổi:
 
 ```powershell
-pnpm app:build
-```
-
-Kiểm tra:
-
-```powershell
-cargo test --workspace
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 pnpm test
 pnpm lint
 ```
 
-`pnpm dev` mở riêng giao diện trong trình duyệt với dữ liệu giả, không phát ra tiếng.
-
-## Cấu trúc
-
 | Thư mục | Việc |
 | --- | --- |
-| `crates/karaoke-dsp` | Hiệu ứng giọng và nhạc, trộn, chống hú, bù lệch đồng hồ giữa hai thiết bị |
+| `crates/sound-dsp` | Hiệu ứng giọng và nhạc, trộn, chống hú, bù lệch đồng hồ giữa hai thiết bị |
 | `crates/pitch-shift` | Đổi tông nhạc |
-| `crates/karaoke-audio` | Thiết bị âm thanh, engine, thu ra file |
-| `crates/karaoke-routing` | Chuyển loa mặc định sang CABLE và trả lại, kể cả khi app chết (`karaoke-guard`) |
-| `src-tauri` | Bật/tắt, cài đặt, mẫu, lệnh cho giao diện |
+| `crates/sound-audio` | Thiết bị âm thanh, engine, thu ra file |
+| `crates/sound-routing` | Chuyển loa mặc định sang CABLE và trả lại, kể cả khi app chết (`sound-guard`) |
+| `src-tauri` | Bật tắt, cài đặt, mẫu, lệnh cho giao diện |
 | `src` | Giao diện React |
+
+Tài liệu thiết kế trong `docs/superpowers` và `docs/ban-giao` được viết khi app còn tên KaraokeStudio.
+
+## Giấy phép
+
+[MIT](LICENSE) © 2026 SoundStudio contributors. Phần đổi tông dùng [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) và Signalsmith Linear, cũng theo MIT; xem [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+SoundStudio không liên quan đến FxSound hay VB-Audio.

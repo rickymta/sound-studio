@@ -19,7 +19,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   guardLost: {
     tone: 'danger',
-    text: 'Tiếng đã tắt vì phần giúp trả lại loa khi có sự cố không chạy được. Hãy bấm Bật tiếng; nếu vẫn bị, cài lại KaraokeStudio.',
+    text: 'Tiếng đã tắt vì phần giúp trả lại loa khi có sự cố không chạy được. Hãy bấm Bật tiếng; nếu vẫn bị, cài lại SoundStudio.',
   },
   listenFailed: {
     tone: 'danger',

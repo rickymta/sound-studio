@@ -6,7 +6,7 @@ type Unit = 'level' | 'signed' | 'percent' | 'seconds' | 'steps' | 'switch';
 interface ParamInfo {
   min: number;
   max: number;
-  /** Same as `default` in crates/karaoke-dsp/src/params.rs; a test compares the two. */
+  /** Same as `default` in crates/sound-dsp/src/params.rs; a test compares the two. */
   initial: number;
   step: number;
   unit: Unit;
@@ -80,7 +80,7 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   duckSensitivity: percent(0.5),
   musicPitch: { min: -6, max: 6, initial: 0, step: 1, unit: 'signed' },
   /** Not on screen: what the app adds to be as loud as it should at a given volume. */
-  masterGain: level(6, 3.5),
+  masterGain: level(6, 4.5),
   antiHowlOn: toggle(1),
 };
 

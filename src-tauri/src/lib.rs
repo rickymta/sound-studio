@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use karaoke_audio::devices::{DeviceWatch, watch_devices};
-use karaoke_audio::engine::{Meters, play_test_sound};
-use karaoke_dsp::params::{ParamStore, by_key};
 use serde::Serialize;
+use sound_audio::devices::{DeviceWatch, watch_devices};
+use sound_audio::engine::{Meters, play_test_sound};
+use sound_dsp::params::{ParamStore, by_key};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -259,14 +259,14 @@ struct Watches {
 fn data_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("KaraokeStudio")
+        .join("SoundStudio")
 }
 
 fn recordings_dir() -> PathBuf {
     dirs::audio_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
-        .join("KaraokeStudio")
+        .join("SoundStudio")
 }
 
 pub fn run() {
@@ -281,7 +281,7 @@ pub fn run() {
     builder
         .plugin(
             tauri_plugin_autostart::Builder::new()
-                .app_name("KaraokeStudio")
+                .app_name("SoundStudio")
                 .arg(background::FLAG)
                 .build(),
         )
@@ -346,7 +346,7 @@ pub fn run() {
             open_link,
         ])
         .build(tauri::generate_context!())
-        .expect("error while starting KaraokeStudio")
+        .expect("error while starting SoundStudio")
         .run(|handle, event| {
             if let RunEvent::Exit = event {
                 let app = handle.state::<App>().inner().clone();

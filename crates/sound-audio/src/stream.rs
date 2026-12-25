@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-use karaoke_dsp::SAMPLE_RATE;
-use karaoke_dsp::drift::{DriftResampler, FrameSource};
+use sound_dsp::SAMPLE_RATE;
+use sound_dsp::drift::{DriftResampler, FrameSource};
 use wasapi::{
     AudioClient, AudioClientProperties, Device, DeviceEnumerator, Handle, StreamMode, StreamOption,
     TimingMode, WasapiError, WaveFormat, calculate_period_100ns,

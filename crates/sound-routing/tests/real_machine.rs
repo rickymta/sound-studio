@@ -2,14 +2,14 @@
 //! user first about those that change the default speaker.
 //!
 //! None of them sets the RunOnce value; the guard deletes it if there is one. They use the app's real state file, so
-//! that `karaoke-guard --restore` repairs the speaker if a test is cut short.
+//! that `sound-guard --restore` repairs the speaker if a test is cut short.
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use karaoke_routing::{Endpoints, Restored, RouteRole, Router, WindowsEndpoints, state_file};
+use sound_routing::{Endpoints, Restored, RouteRole, Router, WindowsEndpoints, state_file};
 use windows::Win32::Media::Audio::{
     EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications, eConsole,
     eMultimedia, eRender,
@@ -69,7 +69,7 @@ impl Safety {
     fn new() -> Self {
         assert!(
             !state_file().exists(),
-            "KaraokeStudio is on, or needs `karaoke-guard --restore`"
+            "SoundStudio is on, or needs `sound-guard --restore`"
         );
         let cable = WindowsEndpoints
             .find_cable()
@@ -183,7 +183,7 @@ fn guard_restores_after_the_app_is_killed() {
             .spawn()
             .unwrap(),
     );
-    let guard = Path::new(env!("CARGO_BIN_EXE_karaoke-guard"));
+    let guard = Path::new(env!("CARGO_BIN_EXE_sound-guard"));
     let mut guard = KillOnDrop(
         Command::new(guard)
             .args(["--pid", &app.0.id().to_string()])

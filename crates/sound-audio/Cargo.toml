@@ -1,5 +1,5 @@
 [package]
-name = "karaoke-audio"
+name = "sound-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ name = "latency-probe"
 path = "src/bin/latency_probe.rs"
 
 [dependencies]
-karaoke-dsp.workspace = true
+sound-dsp.workspace = true
 pitch-shift.workspace = true
 hound.workspace = true
 rtrb.workspace = true

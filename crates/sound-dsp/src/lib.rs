@@ -1,4 +1,4 @@
-//! Signal processing for KaraokeStudio. Knows nothing about devices, so all of it can be tested
+//! Signal processing for SoundStudio. Knows nothing about devices, so all of it can be tested
 //! without any.
 
 /// Everything inside the app runs at this rate.

@@ -1,14 +1,14 @@
 //! Gives the default speaker back when the app cannot.
 //!
-//! `karaoke-guard --pid <n>` waits for that process to end first;
-//! `karaoke-guard --restore` acts at once. It shows no window.
+//! `sound-guard --pid <n>` waits for that process to end first;
+//! `sound-guard --restore` acts at once. It shows no window.
 #![windows_subsystem = "windows"]
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use karaoke_routing::guard::{Command, run};
-use karaoke_routing::{Router, WindowsEndpoints, arm_runonce, disarm_runonce, state_file};
+use sound_routing::guard::{Command, run};
+use sound_routing::{Router, WindowsEndpoints, arm_runonce, disarm_runonce, state_file};
 
 /// Together 30 s, enough for the audio service to start after sign-in.
 const TRIES: u32 = 60;

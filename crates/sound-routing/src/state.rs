@@ -38,10 +38,10 @@ pub(crate) enum Loaded {
     Valid(SavedRoute),
 }
 
-/// `%LOCALAPPDATA%\KaraokeStudio\route.json`
+/// `%LOCALAPPDATA%\SoundStudio\route.json`
 pub fn state_file() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-    base.join("KaraokeStudio").join("route.json")
+    base.join("SoundStudio").join("route.json")
 }
 
 /// An error means the file is there but cannot be read now, so trying again may help.
@@ -168,6 +168,6 @@ mod tests {
 
     #[test]
     fn state_file_is_in_local_app_data() {
-        assert!(state_file().ends_with("KaraokeStudio/route.json"));
+        assert!(state_file().ends_with("SoundStudio/route.json"));
     }
 }

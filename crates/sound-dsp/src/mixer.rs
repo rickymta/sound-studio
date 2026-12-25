@@ -213,9 +213,9 @@ mod tests {
             assert!(peak(&out.mix) <= 0.9);
             rms_db(&out.mix[96_000..])
         };
-        let gained = loudness(3.5) - loudness(0.0);
+        let gained = loudness(4.5) - loudness(0.0);
         println!("gained {gained:.2} dB");
-        assert!((2.5..=3.6).contains(&gained), "{gained}");
+        assert!((2.7..=3.5).contains(&gained), "{gained}");
     }
 
     #[test]

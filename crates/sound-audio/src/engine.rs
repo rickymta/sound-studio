@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use karaoke_dsp::SAMPLE_RATE;
-use karaoke_dsp::mixer::MixFlags;
-use karaoke_dsp::params::ParamStore;
 use rtrb::{Consumer, Producer};
+use sound_dsp::SAMPLE_RATE;
+use sound_dsp::mixer::MixFlags;
+use sound_dsp::params::ParamStore;
 
 pub use crate::core::Meters;
 use crate::core::{Command, Core, CoreSource, Input, MicSink, MusicSink, Shared, Trash, input};

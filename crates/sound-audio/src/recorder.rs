@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn missing_folder_is_created_and_a_bad_one_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let (recorder, _tap) = Recorder::start(&dir.path().join("Music/KaraokeStudio")).unwrap();
+        let (recorder, _tap) = Recorder::start(&dir.path().join("Music/SoundStudio")).unwrap();
         assert!(recorder.stop().folder.is_dir());
 
         let file = dir.path().join("file");

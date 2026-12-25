@@ -4,13 +4,13 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use karaoke_dsp::SAMPLE_RATE;
-use karaoke_dsp::drift::{DriftResampler, FrameSource, PullStatus};
-use karaoke_dsp::limiter::{LOOKAHEAD, Limiter};
-use karaoke_dsp::mixer::{MixBuses, MixFlags, Mixer};
-use karaoke_dsp::params::{ParamId, ParamStore};
 use pitch_shift::PitchShifter;
 use rtrb::{Consumer, Producer, RingBuffer};
+use sound_dsp::SAMPLE_RATE;
+use sound_dsp::drift::{DriftResampler, FrameSource, PullStatus};
+use sound_dsp::limiter::{LOOKAHEAD, Limiter};
+use sound_dsp::mixer::{MixBuses, MixFlags, Mixer};
+use sound_dsp::params::{ParamId, ParamStore};
 
 use crate::format::StreamFormat;
 use crate::recorder::RecorderTap;
@@ -587,7 +587,7 @@ mod tests {
     fn with_the_defaults_a_singer_is_heard_beside_the_music() {
         let loudness = |mic: f32, music: f32| {
             let mut rig = rig();
-            for spec in karaoke_dsp::params::specs() {
+            for spec in sound_dsp::params::specs() {
                 rig.params.set(spec.id, spec.default);
             }
             rig.resume(0);

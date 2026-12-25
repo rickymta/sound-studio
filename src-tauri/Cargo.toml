@@ -1,23 +1,23 @@
 [package]
-name = "karaokestudio"
-description = "KaraokeStudio: sing along with any music on this computer."
+name = "soundstudio"
+description = "SoundStudio: sing along with any music on this computer."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-default-run = "karaokestudio"
+default-run = "soundstudio"
 
 [lib]
-name = "karaokestudio_lib"
+name = "soundstudio_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
-karaoke-audio.workspace = true
-karaoke-dsp.workspace = true
-karaoke-routing.workspace = true
+sound-audio.workspace = true
+sound-dsp.workspace = true
+sound-routing.workspace = true
 dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true

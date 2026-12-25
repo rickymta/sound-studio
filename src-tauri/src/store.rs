@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use karaoke_dsp::params::{ParamId, ParamStore, by_key, specs};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sound_dsp::params::{ParamId, ParamStore, by_key, specs};
 
 const VERSION: u32 = 1;
 
@@ -502,7 +502,7 @@ mod tests {
             }
             apply(&params, &preset);
         }
-        assert_eq!(params.get(ParamId::MasterGain), 3.5);
+        assert_eq!(params.get(ParamId::MasterGain), 4.5);
         assert_eq!(params.get(ParamId::MusicGain), -8.0);
         assert_eq!(params.get(ParamId::MusicBoost), 0.0);
         assert_eq!(params.get(ParamId::VoiceGain), 6.0);

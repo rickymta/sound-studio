@@ -7,13 +7,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use karaoke_audio::devices::{AudioError, DeviceInfo, list_devices};
-use karaoke_audio::engine::{Engine, EngineConfig, EngineEvent, EngineStatus, Meters};
-use karaoke_audio::recorder::{RecordError, RecordResult};
-use karaoke_dsp::params::ParamStore;
-use karaoke_routing::{
-    Endpoints, Router, WindowsEndpoints, arm_runonce, disarm_runonce, state_file,
-};
+use sound_audio::devices::{AudioError, DeviceInfo, list_devices};
+use sound_audio::engine::{Engine, EngineConfig, EngineEvent, EngineStatus, Meters};
+use sound_audio::recorder::{RecordError, RecordResult};
+use sound_dsp::params::ParamStore;
+use sound_routing::{Endpoints, Router, WindowsEndpoints, arm_runonce, disarm_runonce, state_file};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -131,7 +129,7 @@ impl RealRouting {
     pub fn new() -> Self {
         let beside_app = std::env::current_exe()
             .ok()
-            .and_then(|exe| Some(exe.parent()?.join("karaoke-guard.exe")))
+            .and_then(|exe| Some(exe.parent()?.join("sound-guard.exe")))
             .unwrap_or_default();
         Self {
             router: Router::new(WindowsEndpoints, state_file()),

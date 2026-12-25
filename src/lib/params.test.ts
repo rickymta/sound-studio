@@ -1,4 +1,4 @@
-import rust from '../../crates/karaoke-dsp/src/params.rs?raw';
+import rust from '../../crates/sound-dsp/src/params.rs?raw';
 import { barLevel, clampParam, dialText, PARAMS } from './params';
 
 test('ranges and defaults are the ones in the Rust source', () => {

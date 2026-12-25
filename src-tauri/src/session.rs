@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use karaoke_audio::devices::{AudioError, DeviceInfo, DeviceKind, suggest_mic, suggest_output};
-use karaoke_audio::engine::{
+use serde::Serialize;
+use sound_audio::devices::{AudioError, DeviceInfo, DeviceKind, suggest_mic, suggest_output};
+use sound_audio::engine::{
     EngineConfig, EngineEvent, EngineStatus, Meters, check_mic, check_output, find_cable,
 };
-use karaoke_audio::recorder::{RecordError, RecordResult};
-use karaoke_dsp::params::{ParamId, ParamStore, by_key, specs};
-use serde::Serialize;
+use sound_audio::recorder::{RecordError, RecordResult};
+use sound_dsp::params::{ParamId, ParamStore, by_key, specs};
 
 use crate::store::{
     Level, Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values,
@@ -523,7 +523,7 @@ impl Session {
                 sound.stop();
                 self.give_back();
                 return Err(
-                    "Thiếu một phần của ứng dụng (karaoke-guard) nên không bật được. Hãy cài lại KaraokeStudio."
+                    "Thiếu một phần của ứng dụng (sound-guard) nên không bật được. Hãy cài lại SoundStudio."
                         .into(),
                 );
             }

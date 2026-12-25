@@ -7,17 +7,17 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use karaoke_audio::devices::{
+use rtrb::{Consumer, Producer, RingBuffer};
+use sound_audio::devices::{
     AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, choose_output_mode, list_devices,
 };
-use karaoke_audio::format::StreamFormat;
-use karaoke_audio::stream::{
+use sound_audio::format::StreamFormat;
+use sound_audio::stream::{
     CaptureSink, ErrorCallback, MAX_FILL_FRAMES, Opened, RenderSource, StreamHandle, open_capture,
     open_render,
 };
-use karaoke_dsp::SAMPLE_RATE;
-use karaoke_dsp::drift::{DriftResampler, FrameSource, PullStatus};
-use rtrb::{Consumer, Producer, RingBuffer};
+use sound_dsp::SAMPLE_RATE;
+use sound_dsp::drift::{DriftResampler, FrameSource, PullStatus};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::System::Com::CLSCTX_ALL;
 
@@ -744,7 +744,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karaoke_audio::format::SampleKind;
+    use sound_audio::format::SampleKind;
     use std::collections::VecDeque;
 
     /// Repeatable noise, evenly spread between ±`level`.

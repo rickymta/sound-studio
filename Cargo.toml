@@ -1,24 +1,24 @@
 [workspace]
 members = [
-    "crates/karaoke-dsp",
+    "crates/sound-dsp",
     "crates/pitch-shift",
-    "crates/karaoke-audio",
-    "crates/karaoke-routing",
+    "crates/sound-audio",
+    "crates/sound-routing",
     "src-tauri",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
 rust-version = "1.90"
 
 [workspace.dependencies]
-karaoke-dsp = { path = "crates/karaoke-dsp" }
+sound-dsp = { path = "crates/sound-dsp" }
 pitch-shift = { path = "crates/pitch-shift" }
-karaoke-audio = { path = "crates/karaoke-audio" }
-karaoke-routing = { path = "crates/karaoke-routing" }
+sound-audio = { path = "crates/sound-audio" }
+sound-routing = { path = "crates/sound-routing" }
 cc = "1"
 dirs = "6"
 hound = "3.5"
@@ -42,7 +42,7 @@ codegen-units = 1
 strip = true
 
 # Signal processing is unusably slow unoptimised, in tests as well.
-[profile.dev.package.karaoke-dsp]
+[profile.dev.package.sound-dsp]
 opt-level = 3
 
 [profile.dev.package."*"]

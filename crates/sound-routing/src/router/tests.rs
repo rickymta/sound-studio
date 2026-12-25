@@ -14,7 +14,7 @@ struct Rig {
 
 fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("KaraokeStudio").join("route.json");
+    let file = dir.path().join("SoundStudio").join("route.json");
     let fake = Fake::new();
     fake.require_state(file.clone());
     Rig {

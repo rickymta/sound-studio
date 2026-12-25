@@ -44,11 +44,11 @@ pub fn hide_on_close(window: &Window, event: &WindowEvent) {
 }
 
 pub fn add_tray_icon(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Mở KaraokeStudio", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Mở SoundStudio", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let mut tray = TrayIconBuilder::new()
-        .tooltip("KaraokeStudio")
+        .tooltip("SoundStudio")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
