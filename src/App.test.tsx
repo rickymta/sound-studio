@@ -268,7 +268,9 @@ describe('listening', () => {
     await open({ mode: 'listen' });
     fireEvent.doubleClick(slider('Âm lượng nhạc'));
     fireEvent.doubleClick(slider('Mạnh mẽ'));
-    expect([slider('Âm lượng nhạc').value, slider('Mạnh mẽ').value]).toEqual(['0', '3']);
+    fireEvent.doubleClick(slider('Âm lượng tổng'));
+    const values = ['Âm lượng nhạc', 'Mạnh mẽ', 'Âm lượng tổng'].map((n) => slider(n).value);
+    expect(values).toEqual(['0', '5', '0']);
   });
 
   test('the mode can be changed while sound is on', async () => {

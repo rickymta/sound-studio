@@ -83,12 +83,12 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   antiHowlOn: toggle(1),
 };
 
-/** How loud the music starts when only listening; see `Settings` in src-tauri/src/store.rs. */
-export const LISTENING = { musicGain: 0, musicBoost: 3 };
+/** Where these start when only listening; see `Settings` in src-tauri/src/store.rs. */
+export const LISTENING = { musicGain: 0, musicBoost: 5, masterGain: 0 };
 
 export function initialValue(key: ParamKey, mode: Mode): number {
-  if (mode === 'listen' && (key === 'musicGain' || key === 'musicBoost')) return LISTENING[key];
-  return PARAMS[key].initial;
+  const listening: Partial<Params> = mode === 'listen' ? LISTENING : {};
+  return listening[key] ?? PARAMS[key].initial;
 }
 
 export function defaultParams(): Params {

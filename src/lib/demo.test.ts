@@ -95,7 +95,7 @@ test('listening needs no microphone and has its own music volume', async () => {
   await settle(api.start());
   const s = await settle(api.getState());
   expect(s).toMatchObject({ running: true, voiceOn: false, latencyMs: null });
-  expect(s.params).toMatchObject({ musicGain: 0, musicBoost: 3 });
+  expect(s.params).toMatchObject({ musicGain: 0, musicBoost: 5, masterGain: 0 });
   await settle(api.setMode('sing'));
   expect((await settle(api.getState())).params.musicGain).toBe(-8);
 });

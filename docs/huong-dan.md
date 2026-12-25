@@ -23,7 +23,7 @@ Chọn **Nghe nhạc** rồi bấm **Bật tiếng**. Mọi tiếng của máy �
 
 - **Làm đẹp nhạc:** tắt công tắc này để nghe tiếng gốc và so sánh. **Mạnh mẽ** làm nhạc to hơn mà không vỡ tiếng.
 - **Tự cân độ to:** kéo các bài về cùng độ to, thay đổi chậm. Nên tắt khi nghe nhạc cổ điển hoặc xem phim cần tiếng to nhỏ rõ rệt.
-- **Âm lượng nhạc** và **Mạnh mẽ** được nhớ riêng cho Nghe nhạc và Hát, nên khi hát nhạc không át giọng.
+- **Âm lượng nhạc**, **Mạnh mẽ** và **Tổng** được nhớ riêng cho Nghe nhạc và Hát, nên khi hát nhạc không át giọng.
 - Đóng cửa sổ thì tiếng vẫn chạy, app nằm ở khay cạnh đồng hồ. Muốn tắt hẳn, bấm chuột phải vào biểu tượng rồi chọn **Thoát**.
 - **Mở cùng Windows** cho app chạy ẩn và tự bật Nghe nhạc sau khi đăng nhập.
 - Máy ngủ dậy thì Nghe nhạc tự bật lại. Khi đang hát thì không, để micro không bất ngờ gây hú.

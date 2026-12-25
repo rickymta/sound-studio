@@ -723,7 +723,7 @@ fn the_mode_can_change_while_sound_is_on() {
         [
             "mic off",
             "close at -6",
-            "open speakers at -6 shared",
+            "open speakers at 0 shared",
             "fallback speakers"
         ]
     );
@@ -737,7 +737,7 @@ fn the_mode_can_change_while_sound_is_on() {
         rig.log(),
         [
             "mic mic",
-            "close at -6",
+            "close at 0",
             "open speakers at -6",
             "fallback speakers"
         ]
@@ -755,17 +755,18 @@ fn each_mode_remembers_how_loud_the_music_is() {
     let mut rig = rig();
     let loudness = |rig: &Rig| {
         let p = rig.session.params();
-        (p.get(ParamId::MusicGain), p.get(ParamId::MusicBoost))
+        [ParamId::MusicGain, ParamId::MusicBoost, ParamId::MasterGain].map(|id| p.get(id))
     };
     rig.session.params().set(ParamId::MusicGain, -10.0);
     rig.session.set_mode(Mode::Listen).unwrap();
-    assert_eq!(loudness(&rig), (0.0, 3.0));
+    assert_eq!(loudness(&rig), [0.0, 5.0, 0.0]);
     rig.session.params().set(ParamId::MusicBoost, 6.0);
+    rig.session.params().set(ParamId::MasterGain, 2.0);
     let mut rig = rig.reopen();
     assert_eq!(rig.session.state().mode, Mode::Listen);
-    assert_eq!(loudness(&rig), (0.0, 6.0));
+    assert_eq!(loudness(&rig), [0.0, 6.0, 2.0]);
     rig.session.set_mode(Mode::Sing).unwrap();
-    assert_eq!(loudness(&rig), (-10.0, 0.0));
+    assert_eq!(loudness(&rig), [-10.0, 0.0, -6.0]);
 }
 
 #[test]

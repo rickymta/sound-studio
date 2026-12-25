@@ -22,6 +22,8 @@ pub type Values = BTreeMap<String, f32>;
 #[serde(rename_all = "camelCase", default)]
 pub struct OutputSettings {
     pub master_gain: f32,
+    /// The same for listening, where the app should not be quieter than Windows alone.
+    pub listening_gain: f32,
     pub anti_howl: bool,
 }
 
@@ -29,6 +31,7 @@ impl Default for OutputSettings {
     fn default() -> Self {
         Self {
             master_gain: specs()[ParamId::MasterGain as usize].default,
+            listening_gain: 0.0,
             anti_howl: true,
         }
     }
@@ -98,7 +101,7 @@ impl Default for Settings {
             music_preset_id: Some("natural".into()),
             listening: MusicLoudness {
                 gain: 0.0,
-                boost: 3.0,
+                boost: 5.0,
             },
             singing: MusicLoudness {
                 gain: specs()[ParamId::MusicGain as usize].default,

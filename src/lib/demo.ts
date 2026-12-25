@@ -123,9 +123,9 @@ export function createDemo(): Api {
   let meterTimer: ReturnType<typeof setInterval> | undefined;
   let nextId = 1;
   let withWindows = false;
-  const loudness: Record<Mode, Pick<Params, 'musicGain' | 'musicBoost'>> = {
+  const loudness: Record<Mode, Pick<Params, 'musicGain' | 'musicBoost' | 'masterGain'>> = {
     listen: LISTENING,
-    sing: { musicGain: -8, musicBoost: 0 },
+    sing: { musicGain: -8, musicBoost: 0, masterGain: -6 },
   };
 
   let state: AppState = {
@@ -246,8 +246,8 @@ export function createDemo(): Api {
     async setMode(mode) {
       await wait(state.running ? 300 : 60);
       if (mode === state.mode) return;
-      const { musicGain, musicBoost } = state.params;
-      loudness[state.mode] = { musicGain, musicBoost };
+      const { musicGain, musicBoost, masterGain } = state.params;
+      loudness[state.mode] = { musicGain, musicBoost, masterGain };
       const params = { ...state.params, ...loudness[mode] };
       set({ mode, params, voiceOn: mode === 'sing' });
     },

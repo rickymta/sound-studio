@@ -15,8 +15,8 @@ use karaoke_dsp::params::{ParamId, ParamStore, by_key, db_to_gain};
 use serde::Serialize;
 
 use crate::store::{
-    Level, Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values,
-    all_values, apply, builtin_presets, capture,
+    Level, Mode, MusicLoudness, Preset, PresetKind, Settings, Store, Values, all_values, apply,
+    builtin_presets, capture,
 };
 
 /// The error is a sentence for the user.
@@ -368,16 +368,19 @@ impl Session {
         }
         let was_shared = self.plays_shared();
         self.keep_loudness();
+        self.keep_output_settings();
         self.settings.mode = mode;
         self.save_soon();
         if was_shared == self.plays_shared() {
             self.load_loudness();
+            self.load_output_settings();
             return Ok(());
         }
         if let Some(sound) = &mut self.sound {
             sound.close_output();
         }
         self.load_loudness();
+        self.load_output_settings();
         self.reopen_output()
     }
 
@@ -629,11 +632,13 @@ impl Session {
 
     fn keep_output_settings(&mut self) {
         if let Some(id) = self.settings.output_id.clone() {
-            let now = OutputSettings {
-                master_gain: self.params.get(ParamId::MasterGain),
-                anti_howl: self.params.is_on(ParamId::AntiHowlOn),
-            };
-            self.settings.outputs.insert(id, now);
+            let gain = self.params.get(ParamId::MasterGain);
+            let of_device = self.settings.outputs.entry(id).or_default();
+            match self.settings.mode {
+                Mode::Listen => of_device.listening_gain = gain,
+                Mode::Sing => of_device.master_gain = gain,
+            }
+            of_device.anti_howl = self.params.is_on(ParamId::AntiHowlOn);
         }
     }
 
@@ -642,7 +647,11 @@ impl Session {
             return;
         };
         let of_device = self.settings.outputs.get(id).copied().unwrap_or_default();
-        self.params.set(ParamId::MasterGain, of_device.master_gain);
+        let gain = match self.settings.mode {
+            Mode::Listen => of_device.listening_gain,
+            Mode::Sing => of_device.master_gain,
+        };
+        self.params.set(ParamId::MasterGain, gain);
         self.params.set(
             ParamId::AntiHowlOn,
             f32::from(u8::from(of_device.anti_howl)),
