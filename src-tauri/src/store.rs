@@ -502,7 +502,7 @@ mod tests {
             }
             apply(&params, &preset);
         }
-        assert_eq!(params.get(ParamId::MasterGain), 0.0);
+        assert_eq!(params.get(ParamId::MasterGain), 3.5);
         assert_eq!(params.get(ParamId::MusicGain), -8.0);
         assert_eq!(params.get(ParamId::MusicBoost), 0.0);
         assert_eq!(params.get(ParamId::VoiceGain), 6.0);

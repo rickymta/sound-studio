@@ -106,6 +106,23 @@ body {
   background-color: #fff;
 }
 
+.fader-wide {
+  --cap: 20px;
+  height: 100%;
+}
+
+.fader-wide::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 5px;
+}
+
+.fader-wide::-webkit-slider-thumb {
+  height: 30px;
+  margin-top: -10px;
+  background:
+    linear-gradient(to right, transparent 9px, #2a2030 9px 11px, transparent 11px), #d9ccde;
+}
+
 .fader-vertical {
   --along: to top;
   writing-mode: vertical-lr;

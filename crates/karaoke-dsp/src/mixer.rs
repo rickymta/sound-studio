@@ -192,6 +192,32 @@ mod tests {
         }
     }
 
+    /// Drum hits over a softer bed, about as peaky as a loud pop song.
+    #[test]
+    fn the_make_up_gain_is_heard_and_not_only_limited() {
+        let mut noise = Noise::new(5);
+        let song: Vec<f32> = (0..4 * 48_000)
+            .flat_map(|i| {
+                let t = (i % 24_000) as f32 / 48_000.0;
+                let hit = 0.75 * (-t * 25.0).exp() * (t * 440.0).sin();
+                let x = hit + 0.2 * noise.next();
+                [x, x]
+            })
+            .collect();
+        let silence = vec![0.0; song.len() / 2];
+        let loudness = |db: f32| {
+            let p = plain();
+            p.set(ParamId::MusicBoost, 5.0);
+            p.set(ParamId::MasterGain, db);
+            let out = run(&mut Mixer::new(p), &silence, &song, 128, (1.0, 1.0));
+            assert!(peak(&out.mix) <= 0.9);
+            rms_db(&out.mix[96_000..])
+        };
+        let gained = loudness(3.5) - loudness(0.0);
+        println!("gained {gained:.2} dB");
+        assert!((2.5..=3.6).contains(&gained), "{gained}");
+    }
+
     #[test]
     fn external_gain_zero_is_silent() {
         let mic = sine(1000.0, 0.2, 9600);

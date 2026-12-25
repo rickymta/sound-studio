@@ -314,9 +314,9 @@ pub fn run() {
                 _sleep: sleep,
             });
             background::add_tray_icon(app.handle())?;
-            if background::asked_for(std::env::args()) {
-                shared.session().listen_when_ready(Instant::now());
-            } else {
+            // The user wants music as soon as the app is open, whichever mode was used last.
+            shared.session().listen_when_ready(Instant::now());
+            if !background::asked_for(std::env::args()) {
                 background::show_window(app.handle());
             }
             keep_ticking(shared, app.handle().clone());

@@ -11,7 +11,7 @@ use karaoke_audio::engine::{
     EngineConfig, EngineEvent, EngineStatus, Meters, check_mic, check_output, find_cable,
 };
 use karaoke_audio::recorder::{RecordError, RecordResult};
-use karaoke_dsp::params::{ParamId, ParamStore, by_key};
+use karaoke_dsp::params::{ParamId, ParamStore, by_key, specs};
 use serde::Serialize;
 
 use crate::store::{
@@ -671,7 +671,8 @@ impl Session {
 
     fn load_output_settings(&mut self) {
         // Older versions turned the sound down here, on top of the volume in Windows.
-        self.params.set(ParamId::MasterGain, 0.0);
+        let gain = specs()[ParamId::MasterGain as usize].default;
+        self.params.set(ParamId::MasterGain, gain);
         let Some(id) = &self.settings.output_id else {
             return;
         };

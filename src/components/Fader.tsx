@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
 import { dialText, initialValue, PARAMS, position } from '@/lib/params';
 import type { ParamKey } from '@/lib/types';
 import { useSession } from '@/stores/session';
@@ -31,29 +31,56 @@ export function Fader({ param, ...names }: FaderProps) {
   );
 }
 
-/** The volume of the output, on the same scale as in Windows. */
-export function OutputVolume({ label, caption }: { label: string; caption: string }) {
+/** Volume steps for one notch of the wheel, as in Windows. */
+const WHEEL_STEP = 2;
+
+/** The volume of the output, on the same scale as in Windows. Also moved with the mouse wheel. */
+export function OutputVolume({ label }: { label: string }) {
   const volume = useSession((s) => s.app!.outputVolume);
   const setOutputVolume = useSession((s) => s.setOutputVolume);
   const at = volume ?? 0;
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Touchpads send many small moves.
+    let rest = 0;
+    const turn = (e: WheelEvent) => {
+      e.preventDefault();
+      const now = useSession.getState().app?.outputVolume;
+      if (now == null || e.ctrlKey) return;
+      rest -= (e.deltaY / 100) * WHEEL_STEP;
+      const steps = Math.trunc(rest);
+      rest -= steps;
+      const next = Math.min(100, Math.max(0, Math.round(now * 100) + steps));
+      if (steps) setOutputVolume(next / 100);
+    };
+    // React listens passively, which would let the page scroll along.
+    const el = strip.current!;
+    el.addEventListener('wheel', turn, { passive: false });
+    return () => el.removeEventListener('wheel', turn);
+  }, [setOutputVolume]);
   return (
-    <Slider
-      {...{ label, caption, at }}
-      vertical
-      min={0}
-      max={100}
-      step={1}
-      value={Math.round(at * 100)}
-      origin={0}
-      text={volume === null ? '–' : String(Math.round(at * 100))}
-      title="Cùng một mức với âm lượng của loa này trong Windows"
-      disabled={volume === null}
-      onMove={(next) => setOutputVolume(next / 100)}
-    />
+    <div ref={strip} className="flex min-w-0 flex-1 self-stretch">
+      <Slider
+        {...{ label, at }}
+        caption=""
+        wide
+        min={0}
+        max={100}
+        step={1}
+        value={Math.round(at * 100)}
+        origin={0}
+        text={volume === null ? '–' : String(Math.round(at * 100))}
+        title="Lăn chuột để tăng giảm. Cùng một mức với âm lượng của loa này trong Windows"
+        disabled={volume === null}
+        onMove={(next) => setOutputVolume(next / 100)}
+      />
+    </div>
   );
 }
 
 interface SliderProps extends Omit<FaderProps, 'param'> {
+  /** One long row with a large number. */
+  wide?: boolean;
   min: number;
   max: number;
   step: number;
@@ -84,12 +111,20 @@ function Slider(props: SliderProps) {
       value={value}
       onChange={(e) => props.onMove(e.target.valueAsNumber)}
       onDoubleClick={props.onReset}
-      className={`fader ${vertical ? 'fader-vertical' : ''}`}
+      className={`fader ${vertical ? 'fader-vertical' : ''} ${props.wide ? 'fader-wide' : ''}`}
       style={{ '--from': Math.min(at, origin), '--to': Math.max(at, origin) } as CSSProperties}
     />
   );
   const number = <span className="font-desk whitespace-nowrap tabular-nums">{text}</span>;
 
+  if (props.wide) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        {input}
+        <span className="w-9 text-right text-xl font-semibold">{number}</span>
+      </div>
+    );
+  }
   return vertical ? (
     <div className="flex h-full flex-col items-center gap-1">
       <span className="text-xs whitespace-nowrap text-muted">{caption}</span>

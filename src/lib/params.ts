@@ -79,7 +79,8 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   duckOn: toggle(0),
   duckSensitivity: percent(0.5),
   musicPitch: { min: -6, max: 6, initial: 0, step: 1, unit: 'signed' },
-  masterGain: level(6, 0),
+  /** Not on screen: what the app adds to be as loud as it should at a given volume. */
+  masterGain: level(6, 3.5),
   antiHowlOn: toggle(1),
 };
 

@@ -509,7 +509,7 @@ fn there_is_only_one_volume() {
     rig.session.tick(now);
     assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.2, 0.2));
     assert_eq!(rig.session.state().output_volume, Some(0.2));
-    assert_eq!(rig.session.params().get(ParamId::MasterGain), 0.0);
+    assert_eq!(rig.session.params().get(ParamId::MasterGain), 3.5);
     // The fader.
     assert_eq!(rig.session.set_output_volume(0.5), Ok(0.5));
     assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.5, 0.5));

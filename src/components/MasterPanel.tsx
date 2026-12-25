@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
 import { useSession } from '@/stores/session';
 import { Switch } from './controls';
+import { OutputVolume } from './Fader';
 import { Panel } from './Panel';
 
 export function MasterPanel({ className }: { className?: string }) {
@@ -10,7 +11,12 @@ export function MasterPanel({ className }: { className?: string }) {
   const alwaysShared = useSession((s) => s.app!.alwaysShared);
   const run = useSession((s) => s.run);
   return (
-    <Panel title="Tổng" channel="master" gainLabel="Âm lượng tổng" className={className}>
+    <Panel
+      title="Tổng"
+      channel="master"
+      aside={<OutputVolume label="Âm lượng tổng" />}
+      className={className}
+    >
       <div className="grid h-full grid-cols-2 content-center gap-x-4 gap-y-2.5">
         <Option
           label="Chống hú"
@@ -48,7 +54,7 @@ function StartWithWindows() {
       on={on}
       onChange={(next) => void run((a) => a.setStartsWithWindows(next)).then(read)}
     >
-      Chạy ẩn và tự bật Nghe nhạc
+      Chạy ẩn sau khi đăng nhập
     </Option>
   );
 }

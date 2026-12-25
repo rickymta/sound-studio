@@ -9,7 +9,7 @@ Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnp
 | Trễ trên Razer, dùng chung | Không quá 35 ms | Không đạt: 71,0 ms. Chưa đo lại sau khi thử bỏ qua hiệu ứng của driver |
 | Chạy liên tục 2 giờ | Không hụt tiếng, trễ không tăng | Chưa làm |
 | Tắt tiếng | Loa mặc định và âm lượng CABLE trở lại như cũ | Chưa làm |
-| Kết thúc app bằng Task Manager | Loa cũ trở lại | Chưa làm |
+| Kết thúc app bằng Task Manager | Loa cũ trở lại | Đạt. Buộc dừng hai lần khi đang phát, loa trở lại sau 0,1 và 0,25 giây |
 | Ngủ rồi thức | Tiếng đã tắt, loa cũ trở lại | Chưa làm |
 | Đang hát thì khởi động lại Windows (người dùng tự mở app) | Loa cũ trở lại | Chưa làm |
 | Rút micro khi đang hát | Nhạc vẫn chạy, có cảnh báo, bật lại giọng được | Chưa làm |
@@ -22,8 +22,9 @@ Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnp
 | Thu âm, có đổi loa giữa chừng | Ba file khớp nhau, có khoảng lặng đúng chỗ | Chưa làm |
 | Hát thử bốn mẫu | Nghe vừa tai, đã chỉnh theo người dùng | Chưa làm |
 | Nghe nhạc: bật, tắt, so sánh Làm đẹp nhạc | Micro không mở (biểu tượng micro của Windows không hiện), nhạc không lách tách | Chưa làm |
-| Độ to khi Nghe nhạc so với FxSound | Không nhỏ hơn rõ rệt | Chưa làm |
+| Độ to khi Nghe nhạc so với FxSound | Không nhỏ hơn rõ rệt | Người dùng so: 24–26 ở đây bằng 20 với FxSound. Đã bù 3,5 dB, chưa so lại |
 | Đổi Nghe nhạc ↔ Hát khi nhạc đang chạy | Ngắt dưới 1 giây, nhạc không át giọng | Chưa làm |
 | Đóng cửa sổ, mở lại từ khay, Thoát | Tiếng vẫn chạy; Thoát thì loa cũ trở lại | Chưa làm |
+| Mở app sau khi vừa dùng Hát | Vào Nghe nhạc, tự bật tiếng, micro không mở, tai nghe giữ nguyên mức | Chưa làm |
 | Bật Mở cùng Windows rồi khởi động lại | App chạy ẩn, tự Nghe nhạc, giữ được loa | Chưa làm |
 | Ngủ rồi thức khi Nghe nhạc | Tự bật lại trong 1 phút | Chưa làm |

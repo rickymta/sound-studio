@@ -34,8 +34,7 @@ export function MusicPanel({ className }: { className?: string }) {
     <Panel
       title="Nhạc"
       channel="music"
-      gain="musicGain"
-      gainLabel="Âm lượng nhạc"
+      gain={{ param: 'musicGain', label: 'Âm lượng nhạc' }}
       className={className}
     >
       <div className="flex h-full flex-col gap-2">

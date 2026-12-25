@@ -2,15 +2,14 @@ import type { CSSProperties, ReactNode } from 'react';
 import type { ParamKey } from '@/lib/types';
 import { useSession } from '@/stores/session';
 import { Switch } from './controls';
-import { Fader, OutputVolume } from './Fader';
+import { Fader } from './Fader';
 import { Meter } from './Meter';
 
 interface PanelProps {
   title: string;
   channel: 'voice' | 'music' | 'master';
-  /** Left out for the volume of the output itself. */
-  gain?: ParamKey;
-  gainLabel: string;
+  /** Left out when the volume is somewhere else, such as in `aside`. */
+  gain?: { param: ParamKey; label: string };
   aside?: ReactNode;
   /** Nothing in here has an effect right now. */
   dimmed?: boolean;
@@ -20,7 +19,7 @@ interface PanelProps {
 
 /** One channel of the desk: a tape-coloured name, the level and volume strip, then its controls. */
 export function Panel(props: PanelProps) {
-  const { title, channel, gain, gainLabel, aside, dimmed, className = '', children } = props;
+  const { title, channel, gain, aside, dimmed, className = '', children } = props;
   return (
     <section
       aria-label={title}
@@ -35,11 +34,7 @@ export function Panel(props: PanelProps) {
       </header>
       <div className={`flex min-h-0 flex-1 gap-4 px-3 pb-3 ${dimmed ? 'opacity-45' : ''}`}>
         <div className="flex shrink-0 gap-1.5 rounded-md bg-groove/50 px-2 py-2">
-          {gain ? (
-            <Fader param={gain} label={gainLabel} caption="Âm lượng" vertical />
-          ) : (
-            <OutputVolume label={gainLabel} caption="Âm lượng" />
-          )}
+          {gain && <Fader {...gain} caption="Âm lượng" vertical />}
           <Meter channel={channel} className="w-2.5" />
         </div>
         <div className="min-w-0 flex-1">{children}</div>

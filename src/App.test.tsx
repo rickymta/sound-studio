@@ -307,6 +307,15 @@ describe('listening', () => {
     fireEvent.change(master(), { target: { value: '35' } });
     expect(master().value).toBe('35');
     await waitFor(() => expect(fakeApi.setOutputVolume).toHaveBeenCalledWith(0.35));
+    const turn = (deltaY: number) => fireEvent.wheel(master(), { deltaY });
+    turn(-100);
+    expect(master().value).toBe('37');
+    for (let i = 0; i < 5; i++) turn(20);
+    expect(master().value).toBe('35');
+    for (let i = 0; i < 30; i++) turn(100);
+    expect(master().value).toBe('0');
+    await waitFor(() => expect(fakeApi.setOutputVolume).toHaveBeenLastCalledWith(0));
+    await act(async () => {});
     // The volume keys.
     change({ outputVolume: 0.5 });
     expect(master().value).toBe('50');

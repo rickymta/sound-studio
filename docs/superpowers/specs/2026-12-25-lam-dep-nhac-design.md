@@ -31,7 +31,7 @@ Chỉ tham khảo tài liệu công khai của họ về nguyên lý. Không ch�
 
 **Độ to theo chế độ.** Âm lượng nhạc và Mạnh mẽ nhớ riêng cho từng chế độ: Nghe nhạc bắt đầu ở 0 dB và mức 5, Hát ở −8 dB và 0. Nhờ vậy nghe nhạc đủ to mà lúc hát nhạc không át giọng.
 
-**Một âm lượng duy nhất.** Tổng là âm lượng Windows của loa đang chọn; app không có mức giảm riêng. Khi bật tiếng, phím âm lượng chỉnh CABLE Input, nên app giữ CABLE Input và loa luôn cùng một mức theo cả hai chiều. Mức sẵn có của CABLE không bao giờ được chép sang loa lúc bật, vì nó thường ở 100 %. Trước đó có ba tầng chồng nhau (loa 20 %, Tổng −6 dB, phím) nên người dùng nghe nhỏ hơn hẳn FxSound.
+**Một âm lượng duy nhất.** Tổng là âm lượng Windows của loa đang chọn; app không có mức giảm riêng, mà cộng cố định 3,5 dB, vì người dùng so thấy 24–26 ở đây mới bằng 20 với FxSound. Khi bật tiếng, phím âm lượng chỉnh CABLE Input, nên app giữ CABLE Input và loa luôn cùng một mức theo cả hai chiều. Mức sẵn có của CABLE không bao giờ được chép sang loa lúc bật, vì nó thường ở 100 %. Trước đó có ba tầng chồng nhau (loa 20 %, Tổng −6 dB, phím) nên người dùng nghe nhỏ hơn hẳn FxSound.
 
 **Cảnh báo** là toast chồng dọc ở góc phải dưới, tự ẩn sau 7, 10 hoặc 15 giây tuỳ mức độ, đứng lại khi trỏ chuột vào hoặc khi cửa sổ đang ẩn. Không cảnh báo nào được đẩy bố cục trang.
 
@@ -50,6 +50,8 @@ Chỉ tham khảo tài liệu công khai của họ về nguyên lý. Không ch�
 Mức 0 hoặc nút tắt thì nhạc đi qua nguyên vẹn, chỉ trễ 1 ms. Kéo thanh không gây lách tách.
 
 **Mẫu nhạc:** Tự nhiên (mặc định), Pop, Bolero, Trầm mạnh, Lời thoại; lưu, đổi tên, xoá mẫu riêng như mẫu giọng. Mẫu không chứa Âm lượng, Mạnh mẽ, Tự cân độ to và Tông.
+
+**Mở app** luôn vào Nghe nhạc và tự bật tiếng, kể cả khi lần trước đang Hát.
 
 **Chạy nền.** Đóng cửa sổ là thu xuống khay; menu khay có Mở và Thoát. Thoát thì trả loa. Tuỳ chọn **Mở cùng Windows**, mặc định tắt: mở ẩn, tự bật Nghe nhạc, thử lại tối đa một phút vì loa có thể lên chậm. Đang nghe nhạc mà máy ngủ thì khi thức tự bật lại; đang hát thì không, vì tiếng micro bật lên bất ngờ có thể hú.
 

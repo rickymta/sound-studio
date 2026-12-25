@@ -102,7 +102,9 @@ static SPECS: [ParamSpec; COUNT] = [
     spec(ParamId::DuckOn, "duckOn", 0.0, 1.0, 0.0),
     spec(ParamId::DuckSensitivity, "duckSensitivity", 0.0, 1.0, 0.5),
     spec(ParamId::MusicPitch, "musicPitch", -6.0, 6.0, 0.0),
-    spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, 0.0),
+    // Not on screen. The user compared: 25 % here was as loud as 20 % with FxSound, which is
+    // 3 dB, and the limiter takes back a little.
+    spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, 3.5),
     spec(ParamId::AntiHowlOn, "antiHowlOn", 0.0, 1.0, 1.0),
 ];
 

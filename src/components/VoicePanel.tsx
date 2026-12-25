@@ -17,8 +17,7 @@ export function VoicePanel({ className }: { className?: string }) {
     <Panel
       title="Giọng"
       channel="voice"
-      gain="voiceGain"
-      gainLabel="Âm lượng giọng"
+      gain={{ param: 'voiceGain', label: 'Âm lượng giọng' }}
       className={className}
       dimmed={listening}
       aside={
