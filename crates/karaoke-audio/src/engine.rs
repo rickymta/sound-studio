@@ -1,1 +1,458 @@
-//! Filled in by the plan's later tasks.
+//! Opens the three devices, joins them to the mixer and lets the output change while singing.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use karaoke_dsp::SAMPLE_RATE;
+use karaoke_dsp::mixer::MixFlags;
+use karaoke_dsp::params::ParamStore;
+use rtrb::{Consumer, Producer};
+
+pub use crate::core::Meters;
+use crate::core::{Command, Core, CoreSource, Input, MicSink, MusicSink, Shared, Trash, input};
+use crate::devices::{
+    AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, SHARED_PERIOD_LIMIT_MS,
+    choose_output_mode, list_devices,
+};
+use crate::recorder::{RecordError, RecordResult, Recorder};
+use crate::stream::{ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_render};
+use crate::volume::{VolumeFollow, follow_volume};
+
+/// Music may wait longer than the voice: nobody notices, and it hides hiccups of other apps.
+const MUSIC_BUFFER_MS: u32 = 20;
+const START_FADE_FRAMES: usize = SAMPLE_RATE as usize / 2;
+const SWITCH_FADE_FRAMES: usize = SAMPLE_RATE as usize / 10;
+/// Slightly longer than the fade itself, plus what still waits in the device.
+const FADE_OUT: Duration = Duration::from_millis(80);
+const LIMITER_MS: f32 = 1.0;
+/// What Windows' own mixing adds, as measured on the onboard speakers.
+const SHARED_EXTRA_MS: f32 = 4.0;
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    pub mic_id: String,
+    pub output_id: String,
+    pub always_shared: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineEvent {
+    MicLost,
+    OutputLost,
+    MusicLost,
+    HowlDucked,
+    RecordingFailed { disk_full: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineStatus {
+    /// Estimated way from microphone to speaker. `None` while either is missing.
+    pub latency_ms: Option<f32>,
+    /// The output is shared with other apps although it is too slow for singing that way.
+    pub slow_output: bool,
+    pub underruns: u64,
+}
+
+/// The two ends of VB-CABLE.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cable {
+    pub input_id: String,
+    pub output_id: String,
+}
+
+/// VB-CABLE's usual pair. Newer versions add a playback end with 16 channels, which is not it.
+pub fn find_cable(devices: &[DeviceInfo]) -> Option<Cable> {
+    let find = |kind| {
+        devices
+            .iter()
+            .filter(|d| d.kind == kind)
+            .min_by_key(|d| d.name.contains("16ch"))
+            .map(|d| d.id.clone())
+    };
+    Some(Cable {
+        input_id: find(DeviceKind::CableInput)?,
+        output_id: find(DeviceKind::CableOutput)?,
+    })
+}
+
+/// Playing into the cable would feed the app its own sound, and FxSound could do the same.
+pub fn check_output(device: &DeviceInfo) -> Result<(), AudioError> {
+    match (device.direction, device.kind) {
+        (Direction::Render, DeviceKind::Normal | DeviceKind::Bluetooth) => Ok(()),
+        (_, kind) => Err(AudioError::Forbidden(kind)),
+    }
+}
+
+/// The recording end of the cable is where the music comes from, not a microphone.
+pub fn check_mic(device: &DeviceInfo) -> Result<(), AudioError> {
+    match (device.direction, device.kind) {
+        (Direction::Capture, DeviceKind::Normal | DeviceKind::Bluetooth) => Ok(()),
+        (_, kind) => Err(AudioError::Forbidden(kind)),
+    }
+}
+
+fn device<'a>(devices: &'a [DeviceInfo], id: &str) -> Result<&'a DeviceInfo, AudioError> {
+    devices
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or(AudioError::DeviceGone)
+}
+
+/// One period of the recording device and one of the output, in frames of the recording device.
+fn target_fill(from: &Opened, to: &Opened) -> usize {
+    let played = u64::from(to.period_frames) * u64::from(from.format.rate);
+    from.period_frames as usize + played.div_ceil(u64::from(to.format.rate)) as usize
+}
+
+fn music_fill(from: &Opened, to: &Opened) -> usize {
+    target_fill(from, to).max((from.format.rate * MUSIC_BUFFER_MS / 1000) as usize)
+}
+
+fn is_slow(opened: &Opened) -> bool {
+    let period_ms = opened.period_frames as f32 * 1000.0 / opened.format.rate as f32;
+    opened.mode == OpenMode::SharedLowLatency && period_ms > SHARED_PERIOD_LIMIT_MS
+}
+
+fn estimate_ms(mic: &Opened, output: &Opened) -> f32 {
+    let queued = target_fill(mic, output) as f32 * 1000.0 / mic.format.rate as f32;
+    let shared = match output.mode {
+        OpenMode::SharedLowLatency => SHARED_EXTRA_MS,
+        OpenMode::Exclusive => 0.0,
+    };
+    mic.latency_ms + queued + output.latency_ms + shared + LIMITER_MS
+}
+
+fn reporter(events: &Sender<EngineEvent>, event: EngineEvent) -> ErrorCallback {
+    let events = events.clone();
+    Box::new(move |_| {
+        let _ = events.send(event);
+    })
+}
+
+/// Sound from microphone and cable to the output, until it is stopped or dropped.
+pub struct Engine {
+    core: Arc<Mutex<Core>>,
+    shared: Arc<Shared>,
+    flags: Arc<MixFlags>,
+    commands: Producer<Command>,
+    trash: Consumer<Trash>,
+    events: Sender<EngineEvent>,
+    news: Receiver<EngineEvent>,
+    mic: Option<StreamHandle>,
+    output: Option<StreamHandle>,
+    music: StreamHandle,
+    /// When the last output stopped playing, while there is none.
+    silent_since: Instant,
+    started: bool,
+    recorder: Option<Recorder>,
+    recording_failed: bool,
+    _volume: VolumeFollow,
+}
+
+impl Engine {
+    pub fn start(config: &EngineConfig, params: Arc<ParamStore>) -> Result<Self, AudioError> {
+        let devices = list_devices()?;
+        let mic = device(&devices, &config.mic_id)?;
+        let output = device(&devices, &config.output_id)?;
+        check_mic(mic)?;
+        check_output(output)?;
+        let cable = find_cable(&devices).ok_or(AudioError::DeviceGone)?;
+
+        let (events, news) = mpsc::channel();
+        let shared = Arc::new(Shared::new());
+        let volume = follow_volume(&cable.input_id, shared.clone())?;
+
+        let (mic_stream, mic_input) = open_mic(&mic.id, &events)?;
+        let (producer, mut music_input) = input(2);
+        let music = open_capture(
+            &cable.output_id,
+            OpenMode::SharedLowLatency,
+            Box::new(MusicSink::new(producer, params.clone())),
+            reporter(&events, EngineEvent::MusicLost),
+        )?;
+        music_input.rate = music.opened().format.rate;
+
+        let (core, commands, trash) = Core::new(params, shared.clone(), mic_input, music_input);
+        let flags = core.flags();
+        let mut engine = Self {
+            core: Arc::new(Mutex::new(core)),
+            shared,
+            flags,
+            commands,
+            trash,
+            events,
+            news,
+            mic: Some(mic_stream),
+            output: None,
+            music,
+            silent_since: Instant::now(),
+            started: false,
+            recorder: None,
+            recording_failed: false,
+            _volume: volume,
+        };
+        engine.open_output(&config.output_id, config.always_shared)?;
+        Ok(engine)
+    }
+
+    /// Fades out and lets go of the output. Everything else keeps running.
+    pub fn close_output(&mut self) {
+        self.shared.playing.set(0.0);
+        if let Some(output) = self.output.take() {
+            thread::sleep(FADE_OUT);
+            output.stop();
+            self.silent_since = Instant::now();
+        }
+    }
+
+    pub fn open_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError> {
+        self.close_output();
+        let devices = list_devices()?;
+        let device = device(&devices, id)?;
+        check_output(device)?;
+        let mode = choose_output_mode(device.shared_min_ms, always_shared);
+        let source: Box<dyn RenderSource> = Box::new(CoreSource(self.core.clone()));
+        let lost = reporter(&self.events, EngineEvent::OutputLost);
+        let output = open_render(id, mode, source, lost)?;
+        let opened = *output.opened();
+        self.output = Some(output);
+
+        let gap = self.silent_since.elapsed().as_secs_f64() * f64::from(SAMPLE_RATE);
+        self.send(Command::Resume {
+            // Without a microphone the number does not matter, only that it is not zero.
+            mic_target: self
+                .mic
+                .as_ref()
+                .map_or(1, |m| target_fill(m.opened(), &opened)),
+            music_target: music_fill(self.music.opened(), &opened),
+            gap_frames: gap as usize,
+            fade_in_frames: if self.started {
+                SWITCH_FADE_FRAMES
+            } else {
+                START_FADE_FRAMES
+            },
+        });
+        self.started = true;
+        self.shared.playing.set(1.0);
+        Ok(())
+    }
+
+    /// Opens the microphone again, or another one. On an error there is no voice.
+    pub fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError> {
+        // An exclusive device must be let go before it can be opened again.
+        self.mic = None;
+        let devices = list_devices()?;
+        check_mic(device(&devices, id)?)?;
+        let (stream, mut input) = open_mic(id, &self.events)?;
+        if let Some(output) = &self.output {
+            input.set_target(target_fill(stream.opened(), output.opened()));
+        }
+        self.mic = Some(stream);
+        self.send(Command::Mic(Box::new(input)));
+        Ok(())
+    }
+
+    fn send(&mut self, command: Command) {
+        while self.trash.pop().is_ok() {}
+        // 32 commands without a single period played in between do not happen.
+        let _ = self.commands.push(command);
+    }
+
+    /// What happened since the last call. Call it often; it also frees memory.
+    pub fn poll(&mut self) -> Vec<EngineEvent> {
+        while self.trash.pop().is_ok() {}
+        let mut events: Vec<_> = self.news.try_iter().collect();
+        if events.contains(&EngineEvent::MicLost) {
+            self.mic = None;
+        }
+        if self.flags.take_howl_ducked() {
+            events.push(EngineEvent::HowlDucked);
+        }
+        if !self.recording_failed
+            && let Some(error) = self.recorder.as_ref().and_then(Recorder::error)
+        {
+            self.recording_failed = true;
+            events.push(EngineEvent::RecordingFailed {
+                disk_full: error == RecordError::DiskFull,
+            });
+        }
+        events
+    }
+
+    pub fn meters(&self) -> Meters {
+        self.shared.meters()
+    }
+
+    pub fn status(&self) -> EngineStatus {
+        let output = self.output.as_ref().map(StreamHandle::opened);
+        let mic = self.mic.as_ref().map(StreamHandle::opened);
+        EngineStatus {
+            latency_ms: mic.zip(output).map(|(m, o)| estimate_ms(m, o)),
+            slow_output: output.is_some_and(is_slow),
+            underruns: self.shared.underruns.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Records into a new folder inside `dir` and returns that folder.
+    pub fn record_start(&mut self, dir: &Path) -> Result<PathBuf, RecordError> {
+        let _ = self.record_stop();
+        let (recorder, tap) = Recorder::start(dir)?;
+        let folder = recorder.folder().to_owned();
+        self.send(Command::Record(Box::new(tap)));
+        self.recorder = Some(recorder);
+        self.recording_failed = false;
+        Ok(folder)
+    }
+
+    /// Ends the recording and waits for the disk. `None` when there was none.
+    pub fn record_stop(&mut self) -> Option<RecordResult> {
+        let recorder = self.recorder.take()?;
+        self.send(Command::EndRecord);
+        Some(recorder.stop())
+    }
+
+    /// Fades out and lets go of every device.
+    pub fn stop(mut self) {
+        self.close_output();
+    }
+}
+
+fn open_mic(id: &str, events: &Sender<EngineEvent>) -> Result<(StreamHandle, Input), AudioError> {
+    let (producer, mut input) = input(1);
+    let stream = open_capture(
+        id,
+        OpenMode::Exclusive,
+        Box::new(MicSink::new(producer)),
+        reporter(events, EngineEvent::MicLost),
+    )?;
+    input.rate = stream.opened().format.rate;
+    Ok((stream, input))
+}
+
+/// Two soft notes, to find out whether a device is the wanted one.
+struct Chime {
+    frame: usize,
+}
+
+const CHIME_FRAMES: usize = SAMPLE_RATE as usize * 6 / 10;
+
+impl RenderSource for Chime {
+    fn fill(&mut self, stereo: &mut [f32]) {
+        for out in stereo.as_chunks_mut::<2>().0 {
+            let half = CHIME_FRAMES / 2;
+            let x = if self.frame < CHIME_FRAMES {
+                let t = (self.frame % half) as f32 / SAMPLE_RATE as f32;
+                let hz = if self.frame < half { 660.0 } else { 880.0 };
+                // Quick rise, slow fall.
+                let shape = (t * 200.0).min(1.0) * (-t * 14.0).exp();
+                (t * hz * std::f32::consts::TAU).sin() * shape * 0.1
+            } else {
+                0.0
+            };
+            *out = [x; 2];
+            self.frame += 1;
+        }
+    }
+}
+
+/// Plays a short sound, always shared so that other apps are not interrupted.
+pub fn play_test_sound(output_id: &str) -> Result<(), AudioError> {
+    let devices = list_devices()?;
+    check_output(device(&devices, output_id)?)?;
+    let stream = open_render(
+        output_id,
+        OpenMode::SharedLowLatency,
+        Box::new(Chime { frame: 0 }),
+        Box::new(|_| {}),
+    )?;
+    thread::sleep(Duration::from_millis(750));
+    stream.stop();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::{SampleKind, StreamFormat};
+
+    fn info(name: &str, direction: Direction, kind: DeviceKind) -> DeviceInfo {
+        DeviceInfo {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            direction,
+            kind,
+            is_default: false,
+            shared_min_ms: 10.0,
+            exclusive_min_ms: 3.0,
+        }
+    }
+
+    #[test]
+    fn forbidden_devices() {
+        use DeviceKind::*;
+        let output = |kind| check_output(&info("x", Direction::Render, kind));
+        assert_eq!(output(CableInput), Err(AudioError::Forbidden(CableInput)));
+        assert_eq!(output(FxSound), Err(AudioError::Forbidden(FxSound)));
+        assert_eq!(output(Normal), Ok(()));
+        assert_eq!(output(Bluetooth), Ok(()));
+        let mic = |kind| check_mic(&info("x", Direction::Capture, kind));
+        assert_eq!(mic(CableOutput), Err(AudioError::Forbidden(CableOutput)));
+        assert_eq!(mic(Normal), Ok(()));
+        // The two lists must not be mixed up either.
+        assert!(check_mic(&info("x", Direction::Render, Normal)).is_err());
+        assert!(check_output(&info("x", Direction::Capture, Normal)).is_err());
+    }
+
+    #[test]
+    fn the_usual_cable_wins_over_the_one_with_16_channels() {
+        let devices = [
+            info("CABLE In 16ch", Direction::Render, DeviceKind::CableInput),
+            info("CABLE Input", Direction::Render, DeviceKind::CableInput),
+            info("CABLE Output", Direction::Capture, DeviceKind::CableOutput),
+        ];
+        assert_eq!(find_cable(&devices).unwrap().input_id, "CABLE Input");
+        assert_eq!(find_cable(&devices[..2]), None);
+    }
+
+    fn opened(mode: OpenMode, period_frames: u32, latency_ms: f32) -> Opened {
+        Opened {
+            mode,
+            format: StreamFormat {
+                rate: 48_000,
+                channels: 2,
+                kind: SampleKind::F32,
+            },
+            period_frames,
+            latency_ms,
+        }
+    }
+
+    /// Against the figures in docs/latency.md, plus 1 ms for the limiter.
+    #[test]
+    fn estimate_is_close_to_what_was_measured() {
+        let mic = opened(OpenMode::Exclusive, 144, 3.0);
+        let onboard = opened(OpenMode::SharedLowLatency, 128, 7.7);
+        let razer = opened(OpenMode::Exclusive, 144, 6.0);
+        assert!((estimate_ms(&mic, &onboard) - 21.8).abs() < 1.0);
+        assert!((estimate_ms(&mic, &razer) - 17.2).abs() < 1.5);
+    }
+
+    #[test]
+    fn slow_only_when_shared_with_a_long_period() {
+        assert!(is_slow(&opened(OpenMode::SharedLowLatency, 480, 20.0)));
+        assert!(!is_slow(&opened(OpenMode::SharedLowLatency, 128, 7.7)));
+        assert!(!is_slow(&opened(OpenMode::Exclusive, 480, 20.0)));
+    }
+
+    #[test]
+    fn music_waits_no_longer_than_allowed() {
+        let cable = opened(OpenMode::SharedLowLatency, 480, 10.0);
+        let output = opened(OpenMode::SharedLowLatency, 480, 20.0);
+        let queued = music_fill(&cable, &output) as f32 / 48.0;
+        assert!(cable.latency_ms + queued + output.latency_ms <= 60.0);
+    }
+}

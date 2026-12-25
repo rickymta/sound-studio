@@ -102,6 +102,7 @@ version = "0.1.0"
 dependencies = [
  "hound",
  "karaoke-dsp",
+ "pitch-shift",
  "rtrb",
  "serde",
  "tempfile",

@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use karaoke_dsp::SAMPLE_RATE;
 use karaoke_dsp::drift::{DriftResampler, FrameSource};
 use wasapi::{
-    AudioClient, Device, DeviceEnumerator, Handle, StreamMode, TimingMode, WasapiError, WaveFormat,
-    calculate_period_100ns,
+    AudioClient, AudioClientProperties, Device, DeviceEnumerator, Handle, StreamMode, StreamOption,
+    TimingMode, WasapiError, WaveFormat, calculate_period_100ns,
 };
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Media::Audio::AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED;
@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::w;
 
-use crate::devices::{AudioError, ComGuard, Direction, OpenMode};
+use crate::devices::{AudioError, ComGuard, Direction, OpenMode, SHARED_PERIOD_LIMIT_MS};
 use crate::format::{StreamFormat, decode_to_f32, encode_from_f32, exclusive_candidates};
 
 /// The most frames a `RenderSource` is asked for at once, so it can size its buffers up front.
@@ -341,6 +341,14 @@ fn open_shared(device: &Device, direction: Direction) -> Result<Running, AudioEr
         .map(|(_, period)| period);
     for period in [shortest, current].into_iter().flatten() {
         let mut client = device.get_iaudioclient()?;
+        // A long period goes with drivers whose own effects add even more delay. Not every
+        // device can skip them, and then the usual stream has to do.
+        if direction == Direction::Render
+            && period as f32 * 1000.0 / format.rate as f32 > SHARED_PERIOD_LIMIT_MS
+        {
+            let raw = AudioClientProperties::new().set_option(StreamOption::Raw);
+            let _ = client.set_properties(raw);
+        }
         if client
             .initialize_shared_audio_stream(&wave, TimingMode::Events, period)
             .is_ok()

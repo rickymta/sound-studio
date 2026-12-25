@@ -1,0 +1,700 @@
+//! What runs on the output thread: pulls voice and music, mixes them, records and plays.
+//! Knows no devices, so it can be tested without any.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use karaoke_dsp::SAMPLE_RATE;
+use karaoke_dsp::drift::{DriftResampler, FrameSource, PullStatus};
+use karaoke_dsp::limiter::{LOOKAHEAD, Limiter};
+use karaoke_dsp::mixer::{MixBuses, MixFlags, Mixer};
+use karaoke_dsp::params::{ParamId, ParamStore};
+use pitch_shift::PitchShifter;
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::format::StreamFormat;
+use crate::recorder::RecorderTap;
+use crate::stream::{CaptureSink, MAX_FILL_FRAMES, RenderSource};
+
+/// A number the audio threads and the rest of the app share without locks.
+pub(crate) struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    pub fn new(v: f32) -> Self {
+        Self(AtomicU32::new(v.to_bits()))
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The value, which then starts again from zero.
+    fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
+    }
+
+    /// Only ever called from one thread, so load and store may be separate.
+    fn raise(&self, samples: &[f32]) {
+        let peak = samples.iter().fold(self.get(), |p, x| p.max(x.abs()));
+        self.set(peak);
+    }
+}
+
+/// Peaks since they were last read, linear, 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Meters {
+    /// Microphone before any processing.
+    pub mic: f32,
+    pub voice: f32,
+    pub music: f32,
+    pub master: f32,
+    /// Music as it arrives, whatever the music volume in the app is.
+    pub music_in: f32,
+}
+
+pub(crate) struct Shared {
+    /// The volume of CABLE Input. While singing it is the default speaker, so this is what the
+    /// volume keys change. VB-CABLE itself ignores it (measured, see docs/latency.md), so it is
+    /// applied here, to voice and music alike.
+    pub windows_volume: AtomicF32,
+    /// 1 to play, 0 to fade out before the output closes.
+    pub playing: AtomicF32,
+    pub underruns: AtomicU64,
+    meters: [AtomicF32; 5],
+}
+
+impl Shared {
+    pub fn new() -> Self {
+        Self {
+            windows_volume: AtomicF32::new(1.0),
+            playing: AtomicF32::new(0.0),
+            underruns: AtomicU64::new(0),
+            meters: std::array::from_fn(|_| AtomicF32::new(0.0)),
+        }
+    }
+
+    pub fn meters(&self) -> Meters {
+        let [mic, voice, music, master, music_in] = &self.meters;
+        Meters {
+            mic: mic.take().min(1.0),
+            voice: voice.take().min(1.0),
+            music: music.take().min(1.0),
+            master: master.take().min(1.0),
+            music_in: music_in.take().min(1.0),
+        }
+    }
+}
+
+struct Queue {
+    consumer: Consumer<f32>,
+    channels: usize,
+}
+
+impl FrameSource for Queue {
+    fn available(&self) -> usize {
+        self.consumer.slots() / self.channels
+    }
+
+    fn pop(&mut self, frame: &mut [f32]) -> bool {
+        self.consumer.pop_entire_slice(frame).is_ok()
+    }
+}
+
+/// The reading end of a recording device, with the difference in clock speed taken out.
+pub(crate) struct Input {
+    queue: Queue,
+    /// The device's rate; known only once it is open.
+    pub rate: u32,
+    /// Frames to keep waiting. Depends on both devices, so zero (silence) until both are open.
+    target: usize,
+    resampler: Option<DriftResampler>,
+    flowing: bool,
+}
+
+/// A queue with room for a second.
+pub(crate) fn input(channels: usize) -> (Producer<f32>, Input) {
+    let (producer, consumer) = RingBuffer::new(SAMPLE_RATE as usize * channels);
+    let input = Input {
+        queue: Queue { consumer, channels },
+        rate: SAMPLE_RATE,
+        target: 0,
+        resampler: None,
+        flowing: false,
+    };
+    (producer, input)
+}
+
+impl Input {
+    pub fn set_target(&mut self, frames: usize) {
+        self.target = frames;
+        self.resampler = None;
+        self.flowing = false;
+    }
+
+    fn pull(&mut self, out: &mut [f32], underruns: &AtomicU64) {
+        let target = self.target;
+        if target == 0 {
+            out.fill(0.0);
+            return;
+        }
+        let resampler = self.resampler.get_or_insert_with(|| {
+            // Whatever piled up while the output was opening would stay as delay.
+            let mut scrap = [0.0; 2];
+            while self.queue.available() > target
+                && self.queue.pop(&mut scrap[..self.queue.channels])
+            {}
+            let ratio = f64::from(self.rate) / f64::from(SAMPLE_RATE);
+            DriftResampler::new(self.queue.channels, ratio, target)
+        });
+        let ok = resampler.pull(&mut self.queue, out) == PullStatus::Ok;
+        // The first fill is no underrun, and a gap counts once however long it lasts.
+        if self.flowing && !ok {
+            underruns.fetch_add(1, Ordering::Relaxed);
+        }
+        self.flowing = ok;
+    }
+}
+
+pub(crate) enum Command {
+    Mic(Box<Input>),
+    /// Sent when a new output is open.
+    Resume {
+        mic_target: usize,
+        music_target: usize,
+        /// How long nothing was played, for the recording.
+        gap_frames: usize,
+        fade_in_frames: usize,
+    },
+    Record(Box<RecorderTap>),
+    EndRecord,
+}
+
+/// Things whose memory must be freed on another thread.
+pub(crate) enum Trash {
+    Input(#[allow(dead_code)] Box<Input>),
+    Tap(#[allow(dead_code)] Box<RecorderTap>),
+}
+
+/// Delays stereo sound by as much as the limiter does, to keep recorded tracks in step.
+struct Delay {
+    buffer: [f32; LOOKAHEAD * 2],
+    at: usize,
+}
+
+impl Delay {
+    fn new() -> Self {
+        Self {
+            buffer: [0.0; LOOKAHEAD * 2],
+            at: 0,
+        }
+    }
+
+    fn process(&mut self, samples: &mut [f32]) {
+        for x in samples {
+            std::mem::swap(x, &mut self.buffer[self.at]);
+            self.at = (self.at + 1) % self.buffer.len();
+        }
+    }
+}
+
+struct Blocks {
+    mic: [f32; MAX_FILL_FRAMES],
+    music: [f32; MAX_FILL_FRAMES * 2],
+    voice: [f32; MAX_FILL_FRAMES * 2],
+    take: [f32; MAX_FILL_FRAMES * 2],
+}
+
+pub(crate) struct Core {
+    mic: Option<Box<Input>>,
+    music: Box<Input>,
+    mixer: Mixer,
+    shared: Arc<Shared>,
+    commands: Consumer<Command>,
+    trash: Producer<Trash>,
+    tap: Option<Box<RecorderTap>>,
+    /// The recorded mix does not depend on the speaker volume, so it has a limiter of its own.
+    take_limiter: Limiter,
+    delays: [Delay; 2],
+    fade: f32,
+    fade_in_step: f32,
+    blocks: Box<Blocks>,
+}
+
+const FADE_OUT_STEP: f32 = 1.0 / (SAMPLE_RATE as f32 * 0.05);
+
+impl Core {
+    pub fn new(
+        params: Arc<ParamStore>,
+        shared: Arc<Shared>,
+        mic: Input,
+        music: Input,
+    ) -> (Self, Producer<Command>, Consumer<Trash>) {
+        let (command_in, commands) = RingBuffer::new(32);
+        let (trash, trash_out) = RingBuffer::new(32);
+        let core = Self {
+            mic: Some(Box::new(mic)),
+            music: Box::new(music),
+            mixer: Mixer::new(params),
+            shared,
+            commands,
+            trash,
+            tap: None,
+            take_limiter: Limiter::new(),
+            delays: [Delay::new(), Delay::new()],
+            fade: 0.0,
+            fade_in_step: 1.0,
+            blocks: Box::new(Blocks {
+                mic: [0.0; MAX_FILL_FRAMES],
+                music: [0.0; MAX_FILL_FRAMES * 2],
+                voice: [0.0; MAX_FILL_FRAMES * 2],
+                take: [0.0; MAX_FILL_FRAMES * 2],
+            }),
+        };
+        (core, command_in, trash_out)
+    }
+
+    pub fn flags(&self) -> Arc<MixFlags> {
+        self.mixer.flags()
+    }
+
+    fn obey(&mut self) {
+        // Every command makes at most one piece of trash. Full means the app is slow to collect
+        // it, and then commands wait.
+        while self.trash.slots() > 0
+            && let Ok(command) = self.commands.pop()
+        {
+            let old = match command {
+                Command::Mic(input) => self.mic.replace(input).map(Trash::Input),
+                Command::Record(tap) => self.tap.replace(tap).map(Trash::Tap),
+                Command::EndRecord => self.tap.take().map(Trash::Tap),
+                Command::Resume {
+                    mic_target,
+                    music_target,
+                    gap_frames,
+                    fade_in_frames,
+                } => {
+                    if let Some(mic) = &mut self.mic {
+                        mic.set_target(mic_target);
+                    }
+                    self.music.set_target(music_target);
+                    if let Some(tap) = &mut self.tap {
+                        tap.push_silence(gap_frames);
+                    }
+                    self.fade = 0.0;
+                    self.fade_in_step = 1.0 / fade_in_frames.max(1) as f32;
+                    None
+                }
+            };
+            if let Some(old) = old {
+                let _ = self.trash.push(old);
+            }
+        }
+    }
+
+    pub fn fill(&mut self, stereo: &mut [f32]) {
+        self.obey();
+        let frames = stereo.len() / 2;
+        let Blocks {
+            mic,
+            music,
+            voice,
+            take,
+        } = &mut *self.blocks;
+        let mic = &mut mic[..frames];
+        let music = &mut music[..frames * 2];
+        let voice = &mut voice[..frames * 2];
+        let take = &mut take[..frames * 2];
+
+        match &mut self.mic {
+            Some(input) => input.pull(mic, &self.shared.underruns),
+            None => mic.fill(0.0),
+        }
+        self.music.pull(music, &self.shared.underruns);
+        let [mic_peak, voice_peak, music_peak, master_peak, music_in_peak] = &self.shared.meters;
+        mic_peak.raise(mic);
+        music_in_peak.raise(music);
+
+        let volume = self.shared.windows_volume.get();
+        let buses = MixBuses {
+            mic,
+            music,
+            voice,
+            mix: stereo,
+        };
+        self.mixer.process(buses, volume, volume);
+
+        for ((sum, v), m) in take.iter_mut().zip(voice.iter()).zip(music.iter()) {
+            *sum = v + m;
+        }
+        self.take_limiter.process(take);
+        voice_peak.raise(voice);
+        music_peak.raise(music);
+        self.delays[0].process(voice);
+        self.delays[1].process(music);
+        if let Some(tap) = &mut self.tap {
+            tap.push(voice, music, take);
+        }
+
+        let playing = self.shared.playing.get() > 0.5;
+        for frame in stereo.as_chunks_mut::<2>().0 {
+            self.fade = if playing {
+                (self.fade + self.fade_in_step).min(1.0)
+            } else {
+                (self.fade - FADE_OUT_STEP).max(0.0)
+            };
+            frame[0] *= self.fade;
+            frame[1] *= self.fade;
+        }
+        master_peak.raise(stereo);
+    }
+}
+
+/// Lets one output after another play from the same core. The old output is always closed
+/// before the next one opens, so the lock is never contended.
+pub(crate) struct CoreSource(pub Arc<Mutex<Core>>);
+
+impl RenderSource for CoreSource {
+    fn fill(&mut self, stereo: &mut [f32]) {
+        match self.0.try_lock() {
+            Ok(mut core) => core.fill(stereo),
+            Err(_) => stereo.fill(0.0),
+        }
+    }
+}
+
+const MAX_MIC_CHANNELS: usize = 8;
+
+/// Turns the microphone into one channel. Many interfaces put a single microphone on just one
+/// side, so the louder side is found during the first second and then kept.
+pub(crate) struct MicSink {
+    producer: Producer<f32>,
+    energy: [f64; MAX_MIC_CHANNELS],
+    seen: usize,
+    chosen: usize,
+}
+
+impl MicSink {
+    pub fn new(producer: Producer<f32>) -> Self {
+        Self {
+            producer,
+            energy: [0.0; MAX_MIC_CHANNELS],
+            seen: 0,
+            chosen: 0,
+        }
+    }
+}
+
+impl CaptureSink for MicSink {
+    fn on_frames(&mut self, interleaved: &[f32], fmt: &StreamFormat) {
+        let channels = usize::from(fmt.channels).max(1);
+        if channels > 1 && self.seen < fmt.rate as usize {
+            for frame in interleaved.chunks_exact(channels) {
+                for (energy, x) in self.energy.iter_mut().zip(frame) {
+                    *energy += f64::from(x * x);
+                }
+            }
+            self.seen += interleaved.len() / channels;
+            for c in 0..channels.min(MAX_MIC_CHANNELS) {
+                // Clearly louder, so that equal sides do not make it jump back and forth.
+                if self.energy[c] > self.energy[self.chosen] * 4.0 {
+                    self.chosen = c;
+                }
+            }
+        }
+        for frame in interleaved.chunks_exact(channels) {
+            // Full only while no output is open; what is lost then would be dropped anyway.
+            let _ = self.producer.push(frame[self.chosen]);
+        }
+    }
+}
+
+const MUSIC_CHUNK: usize = 480;
+
+/// Turns the music into stereo and changes its key, away from the output thread because the
+/// key change takes longer than the rest.
+pub(crate) struct MusicSink {
+    producer: Producer<f32>,
+    params: Arc<ParamStore>,
+    shifter: PitchShifter,
+    input: [f32; MUSIC_CHUNK * 2],
+    output: [f32; MUSIC_CHUNK * 2],
+}
+
+impl MusicSink {
+    pub fn new(producer: Producer<f32>, params: Arc<ParamStore>) -> Self {
+        Self {
+            producer,
+            params,
+            shifter: PitchShifter::new(),
+            input: [0.0; MUSIC_CHUNK * 2],
+            output: [0.0; MUSIC_CHUNK * 2],
+        }
+    }
+}
+
+impl CaptureSink for MusicSink {
+    fn on_frames(&mut self, interleaved: &[f32], fmt: &StreamFormat) {
+        let channels = usize::from(fmt.channels).max(1);
+        self.shifter
+            .set_semitones(self.params.get(ParamId::MusicPitch) as i32);
+        for chunk in interleaved.chunks(MUSIC_CHUNK * channels) {
+            let frames = chunk.len() / channels;
+            for (to, from) in self
+                .input
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(chunk.chunks(channels))
+            {
+                to[0] = from[0];
+                to[1] = from.get(1).copied().unwrap_or(from[0]);
+            }
+            let output = &mut self.output[..frames * 2];
+            self.shifter.process(&self.input[..frames * 2], output);
+            let _ = self.producer.push_entire_slice(output);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::SampleKind;
+    use crate::recorder::Recorder;
+
+    const BLOCK: usize = 128;
+
+    struct Rig {
+        core: Core,
+        mic: Producer<f32>,
+        music: Producer<f32>,
+        commands: Producer<Command>,
+        trash: Consumer<Trash>,
+        shared: Arc<Shared>,
+    }
+
+    /// Every effect off, 0 dB everywhere.
+    fn rig() -> Rig {
+        let params = Arc::new(ParamStore::new());
+        for id in [
+            ParamId::GateOn,
+            ParamId::CompOn,
+            ParamId::EchoMix,
+            ParamId::ReverbMix,
+            ParamId::MasterGain,
+            ParamId::AntiHowlOn,
+        ] {
+            params.set(id, 0.0);
+        }
+        let shared = Arc::new(Shared::new());
+        shared.playing.set(1.0);
+        let (mic, mic_input) = input(1);
+        let (music, music_input) = input(2);
+        let (core, commands, trash) = Core::new(params, shared.clone(), mic_input, music_input);
+        Rig {
+            core,
+            mic,
+            music,
+            commands,
+            trash,
+            shared,
+        }
+    }
+
+    impl Rig {
+        fn resume(&mut self, gap_frames: usize) {
+            let command = Command::Resume {
+                mic_target: 256,
+                music_target: 960,
+                gap_frames,
+                fade_in_frames: 480,
+            };
+            assert!(self.commands.push(command).is_ok());
+        }
+
+        /// Feeds steady levels and returns everything that was played.
+        fn run(&mut self, blocks: usize, mic: f32, music: f32) -> Vec<f32> {
+            let mut all = Vec::new();
+            for _ in 0..blocks {
+                for _ in 0..BLOCK {
+                    let _ = self.mic.push(mic);
+                    let _ = self.music.push_entire_slice(&[music, music]);
+                }
+                let mut out = [0.0; BLOCK * 2];
+                self.core.fill(&mut out);
+                all.extend_from_slice(&out);
+            }
+            all
+        }
+    }
+
+    #[test]
+    fn silent_until_both_devices_are_open() {
+        let mut rig = rig();
+        assert!(rig.run(20, 0.0, 0.5).iter().all(|&x| x == 0.0));
+        rig.resume(0);
+        let out = rig.run(60, 0.0, 0.5);
+        assert!((out[out.len() - 1] - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn windows_volume_acts_on_everything_and_mute_is_silent() {
+        let mut rig = rig();
+        rig.resume(0);
+        rig.run(60, 0.0, 0.5);
+        rig.shared.windows_volume.set(0.5);
+        let out = rig.run(60, 0.0, 0.5);
+        assert!((out[out.len() - 1] - 0.25).abs() < 0.01);
+        rig.shared.windows_volume.set(0.0);
+        let out = rig.run(60, 0.3, 0.5);
+        assert_eq!(out[out.len() - 1], 0.0);
+    }
+
+    #[test]
+    fn stopping_fades_out() {
+        let mut rig = rig();
+        rig.resume(0);
+        rig.run(60, 0.0, 0.5);
+        rig.shared.playing.set(0.0);
+        let out = rig.run(40, 0.0, 0.5);
+        assert_eq!(out[out.len() - 1], 0.0);
+        for pair in out.as_chunks::<2>().0.windows(2) {
+            assert!((pair[1][0] - pair[0][0]).abs() < 0.01, "a click");
+        }
+    }
+
+    #[test]
+    fn a_dead_microphone_leaves_the_music_alone() {
+        let mut rig = rig();
+        rig.resume(0);
+        rig.run(60, 0.0, 0.5);
+        for _ in 0..100 {
+            for _ in 0..BLOCK {
+                let _ = rig.music.push_entire_slice(&[0.5, 0.5]);
+            }
+            let mut out = [0.0; BLOCK * 2];
+            rig.core.fill(&mut out);
+            assert!((out[0] - 0.5).abs() < 0.01);
+        }
+        // A new one replaces it, and the old one is freed elsewhere.
+        let (_, mut fresh) = input(1);
+        fresh.set_target(256);
+        assert!(rig.commands.push(Command::Mic(Box::new(fresh))).is_ok());
+        rig.run(1, 0.0, 0.5);
+        assert!(matches!(rig.trash.pop(), Ok(Trash::Input(_))));
+    }
+
+    #[test]
+    fn recording_ignores_the_speaker_volume_and_keeps_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig();
+        rig.shared.windows_volume.set(0.1);
+        rig.resume(0);
+        rig.run(60, 0.0, 0.5);
+        let (recorder, tap) = Recorder::start(dir.path()).unwrap();
+        assert!(rig.commands.push(Command::Record(Box::new(tap))).is_ok());
+        rig.run(50, 0.0, 0.5);
+        rig.resume(4800);
+        rig.run(50, 0.0, 0.5);
+        assert!(rig.commands.push(Command::EndRecord).is_ok());
+        rig.run(1, 0.0, 0.5);
+        assert!(matches!(rig.trash.pop(), Ok(Trash::Tap(_))));
+
+        let folder = recorder.folder().to_owned();
+        let result = recorder.stop();
+        assert_eq!(
+            (result.seconds * 48_000.0).round() as usize,
+            100 * BLOCK + 4800
+        );
+        let read = |name: &str| -> Vec<f32> {
+            hound::WavReader::open(folder.join(name))
+                .unwrap()
+                .samples::<i32>()
+                .step_by(2)
+                .map(|s| s.unwrap() as f32 / 8_388_608.0)
+                .collect()
+        };
+        let (mix, music) = (read("tron.wav"), read("nhac.wav"));
+        assert!((mix[3000] - 0.5).abs() < 0.01, "{}", mix[3000]);
+        assert!((music[3000] - 0.5).abs() < 0.01);
+        assert_eq!(mix[50 * BLOCK + 2000], 0.0);
+    }
+
+    #[test]
+    fn recorded_tracks_line_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig();
+        rig.resume(0);
+        rig.run(60, 0.0, 0.0);
+        let (recorder, tap) = Recorder::start(dir.path()).unwrap();
+        assert!(rig.commands.push(Command::Record(Box::new(tap))).is_ok());
+        rig.run(20, 0.0, 0.0);
+        // One short burst of music, silence around it.
+        for i in 0..BLOCK {
+            let _ = rig.mic.push(0.0);
+            let x = if i == 0 { 0.8 } else { 0.0 };
+            let _ = rig.music.push_entire_slice(&[x, x]);
+        }
+        rig.core.fill(&mut [0.0; BLOCK * 2]);
+        rig.run(40, 0.0, 0.0);
+        let folder = recorder.folder().to_owned();
+        recorder.stop();
+        let loudest = |name: &str| {
+            hound::WavReader::open(folder.join(name))
+                .unwrap()
+                .samples::<i32>()
+                .step_by(2)
+                .map(|s| s.unwrap().abs())
+                .enumerate()
+                .max_by_key(|&(_, x)| x)
+                .unwrap()
+                .0
+        };
+        assert_eq!(loudest("tron.wav"), loudest("nhac.wav"));
+    }
+
+    fn format(channels: u16) -> StreamFormat {
+        StreamFormat {
+            rate: 48_000,
+            channels,
+            kind: SampleKind::F32,
+        }
+    }
+
+    #[test]
+    fn microphone_on_the_right_side_only_is_found() {
+        let (producer, mut heard) = RingBuffer::new(4800);
+        let mut sink = MicSink::new(producer);
+        sink.on_frames(&[0.0, 0.5].repeat(480), &format(2));
+        sink.on_frames(&[0.0, 0.5].repeat(480), &format(2));
+        assert_eq!(heard.pop_iter().last(), Some(0.5));
+    }
+
+    #[test]
+    fn music_of_any_channel_count_becomes_stereo() {
+        for (channels, frame) in [
+            (1_u16, vec![0.3]),
+            (2, vec![0.3, 0.3]),
+            (6, vec![0.3, 0.3, 0.9, 0.9, 0.9, 0.9]),
+        ] {
+            let (producer, mut heard) = RingBuffer::new(4800);
+            let mut sink = MusicSink::new(producer, Arc::new(ParamStore::new()));
+            sink.on_frames(&frame.repeat(700), &format(channels));
+            assert_eq!(heard.slots(), 1400);
+            assert!(heard.pop_iter().all(|x| x == 0.3));
+        }
+    }
+
+    trait PopIter {
+        fn pop_iter(&mut self) -> impl Iterator<Item = f32>;
+    }
+    impl PopIter for Consumer<f32> {
+        fn pop_iter(&mut self) -> impl Iterator<Item = f32> {
+            std::iter::from_fn(|| self.pop().ok())
+        }
+    }
+}

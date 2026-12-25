@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{
 /// Period Windows uses when a device does not tell its own.
 const USUAL_PERIOD_MS: f32 = 10.0;
 /// Longest shared period that is still short enough to sing with.
-const SHARED_PERIOD_LIMIT_MS: f32 = 5.0;
+pub(crate) const SHARED_PERIOD_LIMIT_MS: f32 = 5.0;
 /// Plugging one device in makes Windows send many notifications; they are reported together.
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
 
