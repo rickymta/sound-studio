@@ -7,7 +7,30 @@ Phần mềm âm thanh cho Windows, gồm hai việc trong một app:
 
 Miễn phí, mã nguồn mở, không quảng cáo, không cần tài khoản, không gửi dữ liệu đi đâu.
 
-**Mục lục:** [Cài đặt](#cài-đặt) · [Bắt đầu nhanh](#bắt-đầu-nhanh) · [Âm lượng](#âm-lượng) · [Nghe nhạc](#nghe-nhạc) · [Hát](#hát) · [Mẫu](#mẫu) · [Thu âm](#thu-âm) · [Chạy nền](#chạy-nền) · [Cách hoạt động](#cách-hoạt-động) · [Khi có trục trặc](#khi-có-trục-trặc) · [Giới hạn](#giới-hạn-đã-biết) · [Phát triển](#phát-triển)
+![SoundStudio đang ở chế độ Nghe nhạc](docs/images/nghe-nhac.png)
+
+**Mục lục:** [Tính năng](#tính-năng) · [Có gì mới](#có-gì-mới) · [Cài đặt](#cài-đặt) · [Bắt đầu nhanh](#bắt-đầu-nhanh) · [Âm lượng](#âm-lượng) · [Nghe nhạc](#nghe-nhạc) · [Hát](#hát) · [Mẫu](#mẫu) · [Thu âm](#thu-âm) · [Chạy nền](#chạy-nền) · [Cảnh báo](#cảnh-báo) · [Cách hoạt động](#cách-hoạt-động) · [Khi có trục trặc](#khi-có-trục-trặc) · [Giới hạn](#giới-hạn-đã-biết) · [Phát triển](#phát-triển)
+
+## Tính năng
+
+- **Dùng được với mọi app:** YouTube, Spotify, phim, game. Không cần chỉnh gì trong từng app.
+- **Làm đẹp nhạc:** Trong trẻo, Không gian, Rộng, Trầm sâu, Mạnh mẽ, 10 dải âm sắc và Tự cân độ to.
+- **Hiệu ứng giọng hát:** lọc ồn, nén, âm sắc, echo, vang, chống hú, tự hạ nhạc khi bạn hát, đổi tông nhạc.
+- **Một âm lượng duy nhất** cho app, bàn phím và Windows. Lăn chuột trên thanh Tổng để tăng giảm.
+- **Loa nào cũng được:** chọn loa hoặc tai nghe tuỳ ý, đổi ngay khi đang phát.
+- **Mẫu có sẵn và mẫu tự lưu**, riêng cho giọng và nhạc.
+- **Thu âm** ra ba file khớp nhau: giọng, nhạc và bản trộn.
+- **Chạy nền:** mở app là có tiếng ngay, đóng cửa sổ thì nằm ở khay, có thể mở cùng Windows.
+- **Tự trả lại loa cũ**, kể cả khi app bị tắt đột ngột.
+
+## Có gì mới
+
+Bản **v0.0.2**:
+
+- Hết tiếng xước, rè và ngắt quãng khi nghe nhạc trên tai nghe hoặc loa có nhịp 10 ms, như Razer USB. Giọng hát khi bật **Luôn dùng chung loa** cũng được sửa.
+- Bộ chọn loa của Windows hiện tên **SoundStudio (VB-Audio Virtual Cable)** thay cho CABLE Input.
+
+Các bản trước: xem [CHANGELOG.md](CHANGELOG.md).
 
 ## Cài đặt
 
@@ -36,7 +59,7 @@ Khi bật tiếng, app chuyển loa mặc định của Windows sang **SoundStud
 
 Chỉ có **một** âm lượng. Thanh **Tổng**, phím âm lượng trên bàn phím và âm lượng của loa trong Windows luôn là cùng một số.
 
-- Kéo thanh, hoặc trỏ chuột vào rồi **lăn chuột** (mỗi nấc 2).
+- Kéo thanh **Tổng** ở góc trái dưới, hoặc trỏ chuột vào rồi **lăn chuột** (mỗi nấc 2).
 - Phím tắt tiếng làm im cả giọng lẫn nhạc.
 - Mỗi loa giữ mức riêng do Windows nhớ. Tắt app thì loa giữ nguyên mức vừa chỉnh.
 
@@ -61,6 +84,8 @@ Khung **Nhạc** xử lý mọi tiếng của máy. Công tắc **Làm đẹp nh
 
 ## Hát
 
+![Chế độ Hát với mẫu Karaoke, đang thu âm](docs/images/hat.png)
+
 | Mục | Tác dụng |
 | --- | --- |
 | Lọc ồn | Bớt tiếng ồn khi bạn không hát |
@@ -79,7 +104,7 @@ Nhấp đúp vào một thanh để về mức ban đầu (trừ thanh Tổng).
 - Dùng micro và loa hoặc tai nghe **có dây**. Bluetooth chậm, khó hát đúng nhịp.
 - Tắt **Luôn dùng chung loa** và đóng các app đang phát ra cùng thiết bị.
 
-Số đo trên một máy thật, từ loa đến micro: 16 ms với tai nghe USB do app giữ riêng, 21 ms với loa bo mạch chủ dùng chung, 71 ms với chính tai nghe USB đó khi dùng chung. Chi tiết ở [docs/latency.md](docs/latency.md).
+Số đo trên một máy thật, từ loa đến micro: 16 ms với tai nghe USB do app giữ riêng, 21 ms với loa bo mạch chủ dùng chung. Cũng tai nghe USB đó khi dùng chung là 71 ms ở v0.0.1; từ v0.0.2 ước tính thêm khoảng 15 ms, đổi lấy tiếng không bị ngắt. Chi tiết ở [docs/latency.md](docs/latency.md).
 
 ### Để không bị hú
 
@@ -109,7 +134,12 @@ Mức thu không đổi theo âm lượng loa.
 - Đóng cửa sổ thì tiếng **vẫn chạy**, app nằm ở khay cạnh đồng hồ. Muốn tắt hẳn, bấm chuột phải vào biểu tượng rồi chọn **Thoát**.
 - **Mở cùng Windows** cho app chạy ẩn sau khi đăng nhập và tự bật Nghe nhạc.
 - Máy ngủ dậy thì Nghe nhạc tự bật lại. Đang hát thì không, để micro không bất ngờ gây hú.
-- Cảnh báo hiện ở góc phải dưới và tự ẩn. Trỏ chuột vào để giữ lại.
+
+## Cảnh báo
+
+Khi có việc cần để ý, app hiện thông báo ở góc phải dưới, nhiều thông báo thì xếp chồng lên nhau. Chúng tự ẩn sau 7 đến 15 giây. Trỏ chuột vào để giữ lại, hoặc bấm nút ngay trong đó để xử lý.
+
+![Hai thông báo xếp chồng ở góc phải dưới](docs/images/canh-bao.png)
 
 ## Cách hoạt động
 
@@ -129,7 +159,7 @@ Cài đặt và mẫu nằm ở `%APPDATA%\SoundStudio`. App không có phần n
 
 **App báo không tự chuyển được loa.** Bấm biểu tượng loa trên thanh tác vụ và chọn **SoundStudio (VB-Audio Virtual Cable)**. Dùng xong nhớ chọn lại loa cũ.
 
-**Thoát app rồi mà máy im tiếng.** Loa mặc định vẫn là SoundStudio (VB-Audio Virtual Cable). Mở lại SoundStudio rồi chọn **Thoát** ở khay, hoặc tự chọn loa trên thanh tác vụ.
+**Thoát app rồi mà máy im tiếng.** Loa mặc định vẫn là SoundStudio (VB-Audio Virtual Cable). Mở lại SoundStudio rồi chọn **Thoát** ở khay, hoặc tự chọn loa trên thanh tác vụ. Nếu loa mặc định là "FxSound Speakers" mà FxSound đang tắt thì máy cũng im: hãy chọn loa thật của bạn.
 
 **Báo một app khác đã giành lại loa.** Thường là FxSound hoặc phần mềm của tai nghe. Thoát app đó rồi bấm **Chuyển lại**.
 
