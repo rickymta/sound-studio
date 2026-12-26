@@ -67,7 +67,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   deckstudioMic: {
     tone: 'warn',
-    text: 'DeckStudio đang đưa tiếng micro điện thoại lẫn vào nhạc. Hãy tắt phần micro điện thoại trong DeckStudio.',
+    text: 'DeckStudio đang đưa tiếng micro điện thoại lẫn vào nhạc. Hãy bật Xuyên âm và chọn Điện thoại, hoặc tắt micro điện thoại trong DeckStudio.',
   },
   fxsoundRunning: {
     tone: 'info',

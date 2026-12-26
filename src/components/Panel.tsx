@@ -7,7 +7,7 @@ import { Meter } from './Meter';
 
 interface PanelProps {
   title: string;
-  channel: 'voice' | 'music' | 'master';
+  channel: 'voice' | 'music' | 'master' | 'ambient';
   /** Left out when the volume is somewhere else, such as in `aside`. */
   gain?: { param: ParamKey; label: string };
   aside?: ReactNode;

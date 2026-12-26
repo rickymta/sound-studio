@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { Profiler } from 'react';
 import { defaultParams } from '@/lib/params';
 import type { AppState, Notice } from '@/lib/types';
-import { emitMeters, emitState, fakeApi, setBackend } from '@/test/fakeApi';
+import { emitMeters, emitState, fakeApi, makeState, setBackend } from '@/test/fakeApi';
 import { useSession } from '@/stores/session';
 import App from './App';
 
@@ -16,7 +16,7 @@ beforeEach(() => {
 async function open(patch: Partial<AppState> = {}) {
   setBackend(patch);
   render(<App />);
-  await screen.findByRole('region', { name: 'Giọng' });
+  await screen.findByRole('region', { name: 'Nhạc' });
 }
 const change = (patch: Partial<AppState>) => act(() => emitState(patch));
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
@@ -294,7 +294,6 @@ describe('listening', () => {
     await open({ mode: 'listen', micId: null });
     expect(button('Bật tiếng').disabled).toBe(false);
     expect(screen.getByText('Đang tắt, bấm để nghe')).toBeTruthy();
-    expect(screen.getByText('Micro tắt khi Nghe nhạc')).toBeTruthy();
     change({ mode: 'listen', running: true, voiceOn: false });
     expect(screen.getByText('Đang nghe nhạc')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Bật lại giọng' })).toBeNull();
@@ -451,4 +450,60 @@ test('with reduced motion the meters step instead of gliding', async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('hearing the room', () => {
+  const room = (patch: Partial<AppState['ambient']> = {}) => ({ ...makeState().ambient, ...patch });
+  async function listen(patch: Partial<AppState> = {}) {
+    setBackend({ mode: 'listen', running: true, ...patch });
+    render(<App />);
+    return within(await screen.findByRole('region', { name: 'Xuyên âm' }));
+  }
+  const toggle = () => screen.getByRole<HTMLButtonElement>('switch', { name: 'Nghe xung quanh' });
+
+  test('it takes the place of the voice, only while listening', async () => {
+    await listen();
+    expect(screen.queryByRole('region', { name: 'Giọng' })).toBeNull();
+    change({ mode: 'sing' });
+    expect(screen.queryByRole('region', { name: 'Xuyên âm' })).toBeNull();
+  });
+
+  test('the first time it asks for headphones', async () => {
+    await listen({ ambient: room({ known: false }) });
+    fireEvent.click(toggle());
+    expect(screen.getByRole('alertdialog').textContent).toContain('tai nghe');
+    expect(fakeApi.setAmbient).not.toHaveBeenCalled();
+    fireEvent.click(button('Để sau'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.click(toggle());
+    fireEvent.click(button('Đang đeo tai nghe, bật'));
+    await waitFor(() => expect(fakeApi.setAmbient).toHaveBeenCalledWith(true));
+  });
+
+  test('later it goes on and off at once, but not without sound', async () => {
+    await listen({ ambient: room({ on: true }) });
+    fireEvent.click(toggle());
+    await waitFor(() => expect(fakeApi.setAmbient).toHaveBeenCalledWith(false));
+    change({ mode: 'listen', running: false });
+    expect(toggle().disabled).toBe(true);
+  });
+
+  test('microphones are chosen, and each chosen one has a level', async () => {
+    const panel = await listen();
+    fireEvent.click(panel.getByRole('checkbox', { name: /Điện thoại/ }));
+    await waitFor(() => expect(fakeApi.chooseAmbient).toHaveBeenCalledWith('phone', true));
+    expect(panel.getAllByRole('slider')).toHaveLength(1);
+    const level = slider('Mức nghe: Microphone (fifine Microphone)');
+    for (const value of ['70', '80']) fireEvent.change(level, { target: { value } });
+    expect(level.value).toBe('80');
+    await waitFor(() => expect(fakeApi.setAmbientLevel).toHaveBeenLastCalledWith('fifine', 80));
+    expect(fakeApi.setParam).not.toHaveBeenCalled();
+  });
+
+  test('says what is missing', async () => {
+    const sources = room().sources.map((s) => ({ ...s, chosen: true, status: 'waiting' as const }));
+    const panel = await listen({ ambient: room({ on: true, hotkey: false, sources }) });
+    expect(panel.getAllByText(/bật micro trong DeckStudio/)).toHaveLength(2);
+    expect(panel.getByText(/đang bị một app khác dùng/)).toBeTruthy();
+  });
 });

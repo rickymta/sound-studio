@@ -72,6 +72,21 @@ export function makeState(patch: Partial<AppState> = {}): AppState {
     presetId: 'studio',
     musicPresetId: 'natural',
     alwaysShared: false,
+    ambient: {
+      on: false,
+      known: true,
+      hotkey: true,
+      sources: [
+        {
+          id: 'fifine',
+          name: 'Microphone (fifine Microphone)',
+          chosen: true,
+          level: 60,
+          status: 'off',
+        },
+        { id: 'phone', name: 'Điện thoại (DeckStudio)', chosen: false, level: 60, status: 'off' },
+      ],
+    },
     latencyMs: null,
     cableInstalled: true,
     notices: [],
@@ -100,6 +115,9 @@ export const fakeApi = {
   start: ok(),
   stop: ok(),
   enableVoice: ok(),
+  setAmbient: ok(),
+  chooseAmbient: ok(),
+  setAmbientLevel: vi.fn(async (_id: string, value: number) => value),
   testOutput: ok(),
   reclaimDefault: ok(),
   applyPreset: ok(),
@@ -131,5 +149,5 @@ export function emitState(patch: Partial<AppState>) {
 }
 
 export function emitMeters(m: Partial<Meters>) {
-  meterListeners.forEach((l) => l({ mic: 0, voice: 0, music: 0, master: 0, ...m }));
+  meterListeners.forEach((l) => l({ mic: 0, voice: 0, music: 0, master: 0, ambient: 0, ...m }));
 }

@@ -1,5 +1,6 @@
 import { clampParam, defaultParams, LISTENING } from './params';
 import type {
+  AmbientSource,
   Api,
   AppState,
   Device,
@@ -142,6 +143,21 @@ export function createDemo(): Api {
     presetId: 'studio',
     musicPresetId: 'natural',
     alwaysShared: false,
+    ambient: {
+      on: false,
+      known: false,
+      hotkey: true,
+      sources: [
+        {
+          id: 'fifine',
+          name: 'Microphone (fifine Microphone)',
+          chosen: true,
+          level: 60,
+          status: 'off',
+        },
+        { id: 'phone', name: 'Điện thoại (DeckStudio)', chosen: false, level: 60, status: 'off' },
+      ],
+    },
     latencyMs: null,
     cableInstalled: true,
     notices: [],
@@ -163,6 +179,14 @@ export function createDemo(): Api {
     state = { ...state, latencyMs: estimate() };
     stateListeners.forEach((l) => l(state));
   }
+  /** In the demo a phone is always there. */
+  function setRoom(on: boolean, change = (s: AmbientSource) => s) {
+    const sources = state.ambient.sources.map(change).map((s): AmbientSource => ({
+      ...s,
+      status: on && s.chosen ? 'live' : 'off',
+    }));
+    set({ ambient: { ...state.ambient, on, known: on || state.ambient.known, sources } });
+  }
   const withNotice = (n: Notice, on: boolean) =>
     on ? [...new Set([...state.notices, n])] : state.notices.filter((x) => x !== n);
 
@@ -175,13 +199,15 @@ export function createDemo(): Api {
     const voice = voiceOn ? Math.min(1, mic * toLinear(params.voiceGain)) : 0;
     const quiet = state.notices.includes('noMusic');
     const music = quiet ? 0 : Math.min(1, (0.12 + 0.3 * beat) * toLinear(params.musicGain));
-    const master = Math.min(0.89, voice + music);
-    meterListeners.forEach((l) => l({ mic, voice, music, master }));
+    const ambient = state.ambient.on ? 0.02 + 0.15 * phrase : 0;
+    const master = Math.min(0.89, voice + music + ambient);
+    meterListeners.forEach((l) => l({ mic, voice, music, master, ambient }));
   }
 
   function halt(notices = state.notices) {
     clearInterval(meterTimer);
     finishRecording();
+    setRoom(false);
     set({
       running: false,
       voiceOn: state.mode === 'sing',
@@ -234,6 +260,7 @@ export function createDemo(): Api {
     },
     async selectOutput(outputId) {
       await wait(state.running ? 400 : 60);
+      setRoom(false);
       const { antiHowlOn } = state.params;
       if (state.outputId)
         byOutput.set(state.outputId, { volume: state.outputVolume ?? 0, antiHowlOn });
@@ -250,6 +277,7 @@ export function createDemo(): Api {
     async setMode(mode) {
       await wait(state.running ? 300 : 60);
       if (mode === state.mode) return;
+      setRoom(false);
       const { musicGain, musicBoost } = state.params;
       loudness[state.mode] = { musicGain, musicBoost };
       const params = { ...state.params, ...loudness[mode] };
@@ -281,6 +309,19 @@ export function createDemo(): Api {
     async enableVoice() {
       await wait(200);
       set({ voiceOn: true, notices: withNotice('micLost', false) });
+    },
+    async setAmbient(on) {
+      await wait(150);
+      if (on && !state.running) return refuse('Hãy bật tiếng trước.');
+      setRoom(on);
+    },
+    async chooseAmbient(id, chosen) {
+      await wait();
+      setRoom(state.ambient.on, (s) => (s.id === id ? { ...s, chosen } : s));
+    },
+    async setAmbientLevel(id, level) {
+      setRoom(state.ambient.on, (s) => (s.id === id ? { ...s, level } : s));
+      return level;
     },
     testOutput: () => wait(600),
     async reclaimDefault() {

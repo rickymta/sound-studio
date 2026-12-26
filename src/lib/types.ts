@@ -43,7 +43,8 @@ export type ParamKey =
   | 'duckSensitivity'
   | 'musicPitch'
   | 'masterGain'
-  | 'antiHowlOn';
+  | 'antiHowlOn'
+  | 'ambientDuckOn';
 
 /** Switches are 0 or 1. */
 export type Params = Record<ParamKey, number>;
@@ -113,6 +114,35 @@ export type Notice =
 /** Listening leaves the microphone closed. */
 export type Mode = 'listen' | 'sing';
 
+export type AmbientStatus =
+  /** Not chosen, or the room is not to be heard now. */
+  | 'off'
+  | 'live'
+  /** The phone does not send anything yet. */
+  | 'waiting'
+  | 'unplugged'
+  /** It is there but does not open; tried again every second. */
+  | 'failed';
+
+export interface AmbientSource {
+  id: string;
+  name: string;
+  chosen: boolean;
+  /** 0..100 */
+  level: number;
+  status: AmbientStatus;
+}
+
+/** Hearing the room through microphones while headphones are on. */
+export interface Ambient {
+  on: boolean;
+  /** The user has said once that they wear headphones. */
+  known: boolean;
+  /** False when another program has Ctrl+Alt+X. */
+  hotkey: boolean;
+  sources: AmbientSource[];
+}
+
 export interface AppState {
   running: boolean;
   /** Each mode has its own `musicGain` and `musicBoost`. */
@@ -133,6 +163,7 @@ export interface AppState {
   presetId: string | null;
   musicPresetId: string | null;
   alwaysShared: boolean;
+  ambient: Ambient;
   /** Estimated microphone to speaker delay; null when not running. */
   latencyMs: number | null;
   cableInstalled: boolean;
@@ -147,6 +178,8 @@ export interface Meters {
   voice: number;
   music: number;
   master: number;
+  /** What is heard of the room. */
+  ambient: number;
 }
 
 /** "recordings" opens the last take's folder, or the parent folder when there is none. */
@@ -171,6 +204,11 @@ export interface Api {
   start(): Promise<void>;
   stop(): Promise<void>;
   enableVoice(): Promise<void>;
+  /** Only while listening with sound on. Turning it on also sets `known`. */
+  setAmbient(on: boolean): Promise<void>;
+  chooseAmbient(id: string, on: boolean): Promise<void>;
+  /** Resolves to the level that was stored. */
+  setAmbientLevel(id: string, value: number): Promise<number>;
   testOutput(id: string): Promise<void>;
   reclaimDefault(): Promise<void>;
   applyPreset(id: string): Promise<void>;

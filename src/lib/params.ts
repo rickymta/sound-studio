@@ -82,6 +82,7 @@ export const PARAMS: Record<ParamKey, ParamInfo> = {
   /** Not on screen: what the app adds to be as loud as it should at a given volume. */
   masterGain: level(6, 4.5),
   antiHowlOn: toggle(1),
+  ambientDuckOn: toggle(1),
 };
 
 /** Where these start when only listening; see `Settings` in src-tauri/src/store.rs. */

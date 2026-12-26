@@ -12,6 +12,10 @@ const TIPS = [
     'Đóng cửa sổ',
     'Tiếng vẫn chạy; app nằm ở khay cạnh đồng hồ. Muốn tắt hẳn, bấm chuột phải vào biểu tượng rồi chọn Thoát.',
   ],
+  [
+    'Nghe người bên cạnh',
+    'Khi Nghe nhạc bằng tai nghe, bật Xuyên âm hoặc bấm Ctrl+Alt+X. Đừng dùng với loa ngoài vì sẽ hú.',
+  ],
   ['Đổi tông', 'Nhạc trễ thêm một chút, nên hình trên YouTube có thể đi trước tiếng.'],
   ['Kéo quá tay', 'Nhấp đúp vào thanh để về mức ban đầu. Phím mũi tên chỉnh từng chút một.'],
 ] as const;

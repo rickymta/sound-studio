@@ -1,7 +1,8 @@
 import type { ParamKey } from './types';
 
-/** The volume of the output is kept by Windows, but it moves like the other controls. */
-export type ControlKey = ParamKey | 'outputVolume';
+/** The volume of the output is kept by Windows, but it moves like the other controls, and so do
+ * the levels of the microphones for the room, each with the id of its device. */
+export type ControlKey = ParamKey | 'outputVolume' | `ambient:${string}`;
 
 interface Options {
   send(key: ControlKey, value: number): Promise<number>;

@@ -31,6 +31,7 @@ interface Session {
   stop(): Promise<void>;
   setParam(key: ParamKey, value: number): void;
   setOutputVolume(value: number): void;
+  setAmbientLevel(id: string, value: number): void;
   hideNotice(notice: Notice): void;
   clearError(): void;
 }
@@ -42,21 +43,38 @@ export function sentence(error: unknown): string {
     : 'Có lỗi, chưa làm được việc vừa rồi. Hãy thử lại.';
 }
 
+const AMBIENT = 'ambient:';
+
 export const useSession = create<Session>()((set, get) => {
   /** Counts states received, to recognise a read that is older than an event. */
   let received = 0;
 
   /** The state with some controls where the user has put them. */
   function moved(app: AppState, values: Partial<Record<ControlKey, number>>): AppState {
-    const { outputVolume = app.outputVolume, ...params } = values;
-    return { ...app, outputVolume, params: { ...app.params, ...params } };
+    const { outputVolume = app.outputVolume, ...others } = values;
+    const params = { ...app.params };
+    let { ambient } = app;
+    for (const [key, value] of Object.entries(others) as [ControlKey, number][]) {
+      if (!key.startsWith(AMBIENT)) {
+        params[key as ParamKey] = value;
+        continue;
+      }
+      const id = key.slice(AMBIENT.length);
+      const sources = ambient.sources.map((s) => (s.id === id ? { ...s, level: value } : s));
+      ambient = { ...ambient, sources };
+    }
+    return { ...app, outputVolume, params, ambient };
   }
   const store = (key: ControlKey, value: number) =>
     set(({ app }) => ({ app: app && moved(app, { [key]: value }) }));
 
   const sender = createParamSender({
-    send: (key, value) =>
-      key === 'outputVolume' ? api.setOutputVolume(value) : api.setParam(key, value),
+    send: (key, value) => {
+      if (key === 'outputVolume') return api.setOutputVolume(value);
+      return key.startsWith(AMBIENT)
+        ? api.setAmbientLevel(key.slice(AMBIENT.length), value)
+        : api.setParam(key as ParamKey, value);
+    },
     onStored: store,
     onError: (error) => {
       set({ error: sentence(error) });
@@ -124,6 +142,10 @@ export const useSession = create<Session>()((set, get) => {
     setOutputVolume(value) {
       store('outputVolume', value);
       sender.push('outputVolume', value);
+    },
+    setAmbientLevel(id, value) {
+      store(`ambient:${id}`, value);
+      sender.push(`ambient:${id}`, value);
     },
     hideNotice: (notice) => set(({ hidden }) => ({ hidden: [...hidden, notice] })),
     clearError: () => set({ error: null }),

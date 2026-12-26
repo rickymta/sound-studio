@@ -1,6 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { dialText, initialValue, PARAMS, position } from '@/lib/params';
-import type { ParamKey } from '@/lib/types';
+import type { AmbientSource, ParamKey } from '@/lib/types';
 import { useSession } from '@/stores/session';
 
 interface FaderProps {
@@ -75,6 +75,28 @@ export function OutputVolume({ label }: { label: string }) {
         onMove={(next) => setOutputVolume(next / 100)}
       />
     </div>
+  );
+}
+
+/** How loud one microphone lets the room in. */
+export function AmbientLevel({ source }: { source: AmbientSource }) {
+  const setLevel = useSession((s) => s.setAmbientLevel);
+  const level = Math.round(source.level);
+  return (
+    <Slider
+      label={`Mức nghe: ${source.name}`}
+      caption="Mức nghe"
+      min={0}
+      max={100}
+      step={1}
+      value={level}
+      at={level / 100}
+      origin={0}
+      text={String(level)}
+      title="Nhấp đúp để về mức ban đầu"
+      onMove={(next) => setLevel(source.id, next)}
+      onReset={() => setLevel(source.id, 60)}
+    />
   );
 }
 

@@ -16,16 +16,22 @@ export function Button({ tone = 'plain', className = '', ...props }: ButtonProps
   );
 }
 
-export function Switch(props: { label: string; on: boolean; onChange(on: boolean): void }) {
-  const { label, on, onChange } = props;
+export function Switch(props: {
+  label: string;
+  on: boolean;
+  onChange(on: boolean): void;
+  disabled?: boolean;
+}) {
+  const { label, on, onChange, disabled } = props;
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!on)}
-      className={`relative h-5 w-9 shrink-0 rounded-full border ${on ? 'border-(--tint) bg-(--tint)' : 'border-line bg-groove hover:border-muted'}`}
+      className={`relative disabled:opacity-45 h-5 w-9 shrink-0 rounded-full border ${on ? 'border-(--tint) bg-(--tint)' : 'border-line bg-groove hover:border-muted'}`}
     >
       <span
         className={`absolute top-0.5 size-3.5 rounded-full ${on ? 'right-0.5 bg-desk' : 'left-0.5 bg-muted'}`}

@@ -74,7 +74,7 @@ export function TopBar() {
 }
 
 const MODES: [Mode, string, string][] = [
-  ['listen', 'Nghe nhạc', 'Làm đẹp tiếng của máy, không mở micro'],
+  ['listen', 'Nghe nhạc', 'Làm đẹp tiếng của máy; micro chỉ mở khi bật Xuyên âm'],
   ['sing', 'Hát', 'Thêm giọng từ micro'],
 ];
 

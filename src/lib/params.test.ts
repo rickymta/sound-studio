@@ -5,7 +5,7 @@ test('ranges and defaults are the ones in the Rust source', () => {
   const specs = [
     ...rust.matchAll(/spec\(ParamId::\w+, "(\w+)", ([-\d.]+), ([-\d.]+), ([-\d.]+)\)/g),
   ];
-  expect(specs).toHaveLength(36);
+  expect(specs).toHaveLength(37);
   expect(Object.keys(PARAMS)).toEqual(specs.map((m) => m[1]));
   for (const [, key, min, max, initial] of specs) {
     expect(PARAMS[key as keyof typeof PARAMS], key).toMatchObject({
