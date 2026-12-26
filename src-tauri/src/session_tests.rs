@@ -12,6 +12,10 @@ struct World {
     fail_start: bool,
     fail_output: bool,
     fail_mic: bool,
+    ambient: Vec<AmbientWish>,
+    /// Microphones for the room that do not open, and a phone that does not send.
+    ambient_dead: Vec<&'static str>,
+    unplugged: Vec<&'static str>,
     refuse_take: bool,
     no_guard: bool,
     fail_restore: bool,
@@ -37,7 +41,9 @@ struct FakeRouting(Shared);
 
 impl Audio for FakeAudio {
     fn devices(&self) -> Result<Vec<DeviceInfo>, AudioError> {
-        Ok(self.1.clone())
+        let world = self.0.lock().unwrap();
+        let there = |d: &&DeviceInfo| !world.unplugged.contains(&d.id.as_str());
+        Ok(self.1.iter().filter(there).cloned().collect())
     }
     fn start(
         &self,
@@ -91,6 +97,20 @@ impl Sound for FakeSound {
     }
     fn close_mic(&mut self) {
         say(&self.0, "mic off");
+    }
+    fn set_ambient(&mut self, wanted: &[AmbientWish]) {
+        let list: Vec<_> = wanted
+            .iter()
+            .map(|w| format!("{}={}", w.id, w.level))
+            .collect();
+        say(&self.0, format!("room [{}]", list.join(" ")));
+        self.0.lock().unwrap().ambient = wanted.to_vec();
+    }
+    fn ambient_live(&self) -> Vec<String> {
+        let world = self.0.lock().unwrap();
+        let ids = world.ambient.iter().map(|w| w.id.clone());
+        ids.filter(|id| !world.ambient_dead.contains(&id.as_str()))
+            .collect()
     }
     fn poll(&mut self) -> Vec<EngineEvent> {
         std::mem::take(&mut self.0.lock().unwrap().events)
@@ -951,4 +971,157 @@ fn a_device_that_comes_and_goes_after_sign_in_is_opened_again() {
     rig.session.tick(at(61));
     lose(&mut rig, 70);
     assert!(!rig.session.state().running && rig.has(Notice::OutputLost));
+}
+
+// ---- Hearing the room ----
+
+fn listening() -> Rig {
+    let mut rig = rig();
+    rig.session.set_mode(Mode::Listen).unwrap();
+    rig.session.start().unwrap();
+    rig.log();
+    rig
+}
+
+impl Rig {
+    fn room(&self, id: &str) -> AmbientSource {
+        let sources = self.session.state().ambient.sources;
+        sources.into_iter().find(|s| s.id == id).unwrap()
+    }
+    fn hears(&self) -> bool {
+        self.session.state().ambient.on
+    }
+}
+
+#[test]
+fn the_room_is_heard_through_the_microphone_of_the_app_at_first() {
+    let mut rig = listening();
+    let ids: Vec<_> = rig.session.state().ambient.sources;
+    let ids: Vec<_> = ids.iter().map(|s| (s.id.as_str(), s.chosen)).collect();
+    assert_eq!(ids, [("mic", true), ("mic2", false), (PHONE_ID, false)]);
+    rig.session.set_ambient(true).unwrap();
+    assert_eq!(rig.log(), ["room [mic=60]"]);
+    assert_eq!(rig.room("mic").status, AmbientStatus::Live);
+    rig.session.set_ambient(false).unwrap();
+    assert_eq!(rig.log(), ["room []"]);
+    assert_eq!(rig.room("mic").status, AmbientStatus::Off);
+}
+
+#[test]
+fn several_microphones_each_with_a_level() {
+    let mut rig = listening();
+    rig.session.set_ambient(true).unwrap();
+    rig.log();
+    rig.world.lock().unwrap().ambient_dead = vec![PHONE_ID];
+    rig.session.choose_ambient(PHONE_ID, true).unwrap();
+    assert_eq!(rig.session.set_ambient_level(PHONE_ID, 180.0), Ok(100.0));
+    assert!(rig.session.set_ambient_level(PHONE_ID, f32::NAN).is_err());
+    assert!(rig.session.set_ambient_level("cable-out", 10.0).is_err());
+    assert_eq!(
+        rig.log(),
+        ["room [mic=60 phone=60]", "room [mic=60 phone=100]"]
+    );
+    assert_eq!(rig.room(PHONE_ID).status, AmbientStatus::Waiting);
+
+    // Kept for the next time, but no microphone opens by itself.
+    let mut rig = rig.reopen();
+    assert!(!rig.hears());
+    assert_eq!(rig.room(PHONE_ID).level, 100.0);
+    rig.session.set_mode(Mode::Listen).unwrap();
+    rig.session.start().unwrap();
+    rig.log();
+    rig.session.set_ambient(true).unwrap();
+    assert_eq!(rig.log(), ["room [mic=60 phone=100]"]);
+    rig.session.choose_ambient("mic", false).unwrap();
+    rig.session.choose_ambient(PHONE_ID, false).unwrap();
+    assert!(!rig.hears());
+    assert!(rig.session.set_ambient(true).unwrap_err().contains("chọn"));
+}
+
+#[test]
+fn what_could_howl_or_surprise_turns_it_off() {
+    let on = || {
+        let mut rig = listening();
+        rig.session.set_ambient(true).unwrap();
+        rig.log();
+        rig
+    };
+    let mut rig = on();
+    rig.session.select_output("headset").unwrap();
+    assert!(!rig.hears());
+    assert_eq!(rig.log()[0], "room []");
+
+    let mut rig = on();
+    rig.session.set_mode(Mode::Sing).unwrap();
+    assert!(!rig.hears());
+    assert_eq!(rig.log()[..2], ["room []", "mic mic"]);
+    assert!(rig.session.set_ambient(true).is_err());
+
+    let mut rig = on();
+    rig.session.on_sleep();
+    rig.session.on_wake(Instant::now());
+    rig.session.tick(Instant::now());
+    assert!(rig.session.state().running && !rig.hears());
+
+    let mut rig = on();
+    rig.session.stop();
+    assert!(!rig.hears());
+    assert!(
+        rig.session
+            .set_ambient(true)
+            .unwrap_err()
+            .contains("bật tiếng")
+    );
+}
+
+#[test]
+fn an_unplugged_microphone_comes_back_by_itself() {
+    let mut rig = listening();
+    rig.session.choose_ambient("mic2", true).unwrap();
+    rig.session.set_ambient(true).unwrap();
+    rig.world.lock().unwrap().unplugged = vec!["mic2"];
+    rig.world.lock().unwrap().ambient.pop();
+    rig.event(EngineEvent::AmbientLost);
+    assert!(rig.hears() && rig.session.state().running);
+    assert_eq!(rig.room("mic2").status, AmbientStatus::Unplugged);
+    assert_eq!(rig.room("mic").status, AmbientStatus::Live);
+
+    rig.log();
+    let later = Instant::now() + Duration::from_secs(5);
+    rig.session.tick(later);
+    assert!(rig.log().is_empty());
+    rig.world.lock().unwrap().unplugged.clear();
+    rig.session.refresh_devices();
+    rig.session.tick(later + Duration::from_secs(2));
+    assert_eq!(rig.log(), ["room [mic=60 mic2=60]"]);
+    assert_eq!(rig.room("mic2").status, AmbientStatus::Live);
+}
+
+#[test]
+fn the_keys_work_once_the_user_knows_what_they_do() {
+    let mut rig = listening();
+    assert!(rig.session.toggle_ambient());
+    assert!(!rig.hears());
+    rig.session.set_ambient(true).unwrap();
+    assert!(!rig.session.toggle_ambient());
+    assert!(!rig.hears());
+    assert!(!rig.session.toggle_ambient());
+    assert!(rig.hears());
+    // While singing they do nothing at all.
+    rig.session.set_mode(Mode::Sing).unwrap();
+    assert!(!rig.session.toggle_ambient());
+    assert!(!rig.hears());
+}
+
+#[test]
+fn a_phone_that_is_heard_apart_from_the_music_is_no_trouble() {
+    let mut rig = listening();
+    rig.world.lock().unwrap().rivals.deckstudio_mic = true;
+    rig.session.tick(Instant::now());
+    assert!(rig.has(Notice::DeckstudioMic));
+    rig.session.choose_ambient(PHONE_ID, true).unwrap();
+    rig.session.set_ambient(true).unwrap();
+    assert!(!rig.has(Notice::DeckstudioMic));
+    rig.world.lock().unwrap().ambient_dead = vec![PHONE_ID];
+    assert!(rig.has(Notice::DeckstudioMic));
 }

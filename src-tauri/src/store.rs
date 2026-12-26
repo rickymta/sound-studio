@@ -65,6 +65,17 @@ pub struct MusicLoudness {
     pub boost: f32,
 }
 
+/// A microphone that was once chosen, or not, for hearing the room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmbientChoice {
+    pub chosen: bool,
+    /// 0 to 100.
+    pub level: f32,
+    /// To show it while it is unplugged.
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -81,6 +92,11 @@ pub struct Settings {
     pub params: Values,
     /// By device id.
     pub outputs: BTreeMap<String, OutputSettings>,
+    /// By device id. Empty until the user changes something. Whether the room is heard is not
+    /// kept: no microphone opens by itself.
+    pub ambient: BTreeMap<String, AmbientChoice>,
+    /// The user knows that it is only for headphones.
+    pub ambient_known: bool,
 }
 
 impl Default for Settings {
@@ -103,6 +119,8 @@ impl Default for Settings {
             },
             params: Values::new(),
             outputs: BTreeMap::new(),
+            ambient: BTreeMap::new(),
+            ambient_known: false,
         }
     }
 }

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use sound_audio::devices::{AudioError, DeviceInfo, list_devices};
-use sound_audio::engine::{Engine, EngineConfig, EngineEvent, EngineStatus, Meters};
+use sound_audio::engine::{AmbientWish, Engine, EngineConfig, EngineEvent, EngineStatus, Meters};
 use sound_audio::recorder::{RecordError, RecordResult};
 use sound_dsp::params::ParamStore;
 use sound_routing::{Endpoints, Router, WindowsEndpoints, arm_runonce, disarm_runonce, state_file};
@@ -72,6 +72,12 @@ impl Sound for RealSound {
     }
     fn close_mic(&mut self) {
         self.0.close_mic();
+    }
+    fn set_ambient(&mut self, wanted: &[AmbientWish]) {
+        self.0.set_ambient(wanted);
+    }
+    fn ambient_live(&self) -> Vec<String> {
+        self.0.ambient_live()
     }
     fn poll(&mut self) -> Vec<EngineEvent> {
         self.0.poll()

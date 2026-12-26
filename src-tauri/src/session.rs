@@ -7,16 +7,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use sound_audio::devices::{AudioError, DeviceInfo, DeviceKind, suggest_mic, suggest_output};
+use sound_audio::devices::{
+    AudioError, DeviceInfo, DeviceKind, Direction, suggest_mic, suggest_output,
+};
 use sound_audio::engine::{
-    EngineConfig, EngineEvent, EngineStatus, Meters, check_mic, check_output, find_cable,
+    AmbientWish, EngineConfig, EngineEvent, EngineStatus, Meters, PHONE_ID, check_mic,
+    check_output, find_cable,
 };
 use sound_audio::recorder::{RecordError, RecordResult};
+use sound_dsp::ambient::AMBIENT_SLOTS;
 use sound_dsp::params::{ParamId, ParamStore, by_key, specs};
 
 use crate::store::{
-    Level, Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store, Values,
-    all_values, apply, builtin_presets, capture,
+    AmbientChoice, Level, Mode, MusicLoudness, OutputSettings, Preset, PresetKind, Settings, Store,
+    Values, all_values, apply, builtin_presets, capture,
 };
 
 /// The error is a sentence for the user.
@@ -39,6 +43,9 @@ pub trait Sound: Send {
     fn open_output(&mut self, id: &str, always_shared: bool) -> Result<(), AudioError>;
     fn reopen_mic(&mut self, id: &str) -> Result<(), AudioError>;
     fn close_mic(&mut self);
+    /// Hears the room through these and no others. What does not open is left out.
+    fn set_ambient(&mut self, wanted: &[AmbientWish]);
+    fn ambient_live(&self) -> Vec<String>;
     fn poll(&mut self) -> Vec<EngineEvent>;
     fn meters(&self) -> Meters;
     fn status(&self) -> EngineStatus;
@@ -114,6 +121,41 @@ pub struct Recording {
     pub last: Option<Take>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AmbientStatus {
+    /// Not chosen, or the room is not to be heard now.
+    Off,
+    Live,
+    /// The phone does not send anything yet.
+    Waiting,
+    Unplugged,
+    /// It is there but does not open.
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmbientSource {
+    pub id: String,
+    pub name: String,
+    pub chosen: bool,
+    pub level: f32,
+    pub status: AmbientStatus,
+}
+
+/// Hearing the room while headphones are on.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ambient {
+    pub on: bool,
+    /// The user has said that they wear headphones.
+    pub known: bool,
+    /// False when another program has the keys.
+    pub hotkey: bool,
+    pub sources: Vec<AmbientSource>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -130,6 +172,7 @@ pub struct AppState {
     pub preset_id: Option<String>,
     pub music_preset_id: Option<String>,
     pub always_shared: bool,
+    pub ambient: Ambient,
     pub latency_ms: Option<f32>,
     pub cable_installed: bool,
     pub notices: Vec<Notice>,
@@ -163,6 +206,9 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 const MUSIC_FLOOR: f32 = 0.001;
 /// A voice disappears long before the music does.
 const QUIET: f32 = 0.05;
+const PHONE_NAME: &str = "Điện thoại (DeckStudio)";
+/// 10 dB more than the microphone gives: someone who calls sits farther away than a singer.
+const AMBIENT_LEVEL: f32 = 60.0;
 
 pub struct Session {
     audio: Box<dyn Audio>,
@@ -182,6 +228,8 @@ pub struct Session {
     /// Where the cable was last seen.
     keys: Option<Level>,
     voice_on: bool,
+    ambient_on: bool,
+    hotkey: bool,
     trouble: Trouble,
     recording: Recording,
     /// The speaker could not be given back; tried again until it works.
@@ -226,6 +274,8 @@ impl Session {
             level: None,
             keys: None,
             voice_on: false,
+            ambient_on: false,
+            hotkey: false,
             trouble: Trouble::default(),
             recording: Recording::default(),
             restore_pending,
@@ -271,6 +321,7 @@ impl Session {
 
     pub fn state(&self) -> AppState {
         let status = self.sound.as_ref().map(|s| s.status());
+        let live = self.ambient_live();
         AppState {
             running: self.sound.is_some(),
             mode: self.settings.mode,
@@ -287,17 +338,23 @@ impl Session {
             preset_id: self.settings.preset_id.clone(),
             music_preset_id: self.settings.music_preset_id.clone(),
             always_shared: self.settings.always_shared,
+            ambient: Ambient {
+                on: self.ambient_on,
+                known: self.settings.ambient_known,
+                hotkey: self.hotkey,
+                sources: self.ambient_sources(&live),
+            },
             // Steps of a tenth, or it would count as a change all the time.
             latency_ms: status
                 .and_then(|s| s.latency_ms)
                 .map(|ms| (ms * 10.0).round() / 10.0),
             cable_installed: find_cable(&self.devices).is_some(),
-            notices: self.notices(status),
+            notices: self.notices(status, &live),
             recording: self.recording.clone(),
         }
     }
 
-    fn notices(&self, status: Option<EngineStatus>) -> Vec<Notice> {
+    fn notices(&self, status: Option<EngineStatus>, live: &[String]) -> Vec<Notice> {
         let running = self.sound.is_some();
         // Delay, a quiet voice and a computer without sound matter only to a singer.
         let singing = self.settings.mode == Mode::Sing;
@@ -328,7 +385,11 @@ impl Session {
             (Notice::DiskFull, t.disk_full),
             (Notice::RecordError, t.record_error),
             (Notice::NoMusic, running && singing && t.no_music),
-            (Notice::DeckstudioMic, running && t.rivals.deckstudio_mic),
+            (
+                Notice::DeckstudioMic,
+                // Heard apart from the music, it is no trouble.
+                running && t.rivals.deckstudio_mic && !live.iter().any(|id| id == PHONE_ID),
+            ),
             (Notice::FxsoundRunning, running && t.rivals.fxsound),
             (
                 Notice::TooQuiet,
@@ -359,11 +420,16 @@ impl Session {
         if self.settings.mode == mode {
             return Ok(());
         }
+        if mode == Mode::Sing && self.settings.mic_id.is_none() && self.sound.is_some() {
+            return Err("Hãy chọn micro.".into());
+        }
+        // The singer needs the microphone alone, or the voice would be late.
+        self.ambient_off();
         if let Some(sound) = &mut self.sound {
             match mode {
                 Mode::Sing => {
                     let id = self.settings.mic_id.as_ref().ok_or("Hãy chọn micro.")?;
-                    // On an error everything stays as it is.
+                    // On an error everything else stays as it is.
                     sound.reopen_mic(id).map_err(|e| describe(&e))?;
                 }
                 Mode::Listen => sound.close_mic(),
@@ -551,6 +617,7 @@ impl Session {
             self.give_back();
         }
         self.voice_on = false;
+        self.ambient_on = false;
         self.trouble = Trouble {
             disk_full: self.trouble.disk_full,
             record_error: self.trouble.record_error,
@@ -577,6 +644,170 @@ impl Session {
         self.voice_on = true;
         self.trouble.mic_lost = false;
         Ok(())
+    }
+
+    // ---- Hearing the room ----
+
+    pub fn set_hotkey(&mut self, works: bool) {
+        self.hotkey = works;
+    }
+
+    fn ambient_live(&self) -> Vec<String> {
+        let sound = self.sound.as_ref().filter(|_| self.ambient_on);
+        sound.map(|s| s.ambient_live()).unwrap_or_default()
+    }
+
+    /// Every microphone that can be chosen, then those that are unplugged, then the phone.
+    fn ambient_sources(&self, live: &[String]) -> Vec<AmbientSource> {
+        let settings = &self.settings;
+        let source = |id: &str, name: &str, there: bool| {
+            let choice = settings.ambient.get(id);
+            let chosen = choice.map_or(
+                settings.ambient.is_empty() && settings.mic_id.as_deref() == Some(id),
+                |c| c.chosen,
+            );
+            let status = if !there {
+                AmbientStatus::Unplugged
+            } else if !chosen || !self.ambient_on {
+                AmbientStatus::Off
+            } else if live.iter().any(|l| l == id) {
+                AmbientStatus::Live
+            } else if id == PHONE_ID {
+                AmbientStatus::Waiting
+            } else {
+                AmbientStatus::Failed
+            };
+            AmbientSource {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                chosen,
+                level: choice.map_or(AMBIENT_LEVEL, |c| c.level),
+                status,
+            }
+        };
+        // A Bluetooth headset whose microphone is open plays music as badly as a phone call.
+        let usable =
+            |d: &&DeviceInfo| d.direction == Direction::Capture && d.kind == DeviceKind::Normal;
+        let there: Vec<_> = self.devices.iter().filter(usable).collect();
+        let unplugged = settings.ambient.iter().filter(|(id, choice)| {
+            choice.chosen && *id != PHONE_ID && there.iter().all(|d| d.id != **id)
+        });
+        there
+            .iter()
+            .map(|d| source(&d.id, &d.name, true))
+            .chain(unplugged.map(|(id, choice)| source(id, &choice.name, false)))
+            .chain([source(PHONE_ID, PHONE_NAME, true)])
+            .collect()
+    }
+
+    fn ambient_wishes(&self) -> Vec<AmbientWish> {
+        self.ambient_sources(&[])
+            .into_iter()
+            .filter(|s| s.chosen && s.status != AmbientStatus::Unplugged)
+            .map(|s| AmbientWish {
+                id: s.id,
+                level: s.level,
+            })
+            .collect()
+    }
+
+    fn update_ambient(&mut self) {
+        if self.ambient_on {
+            let wishes = self.ambient_wishes();
+            if let Some(sound) = &mut self.sound {
+                sound.set_ambient(&wishes);
+            }
+        }
+    }
+
+    fn ambient_off(&mut self) {
+        if std::mem::take(&mut self.ambient_on)
+            && let Some(sound) = &mut self.sound
+        {
+            sound.set_ambient(&[]);
+        }
+    }
+
+    /// From the window, where the user was told that this is only for headphones.
+    pub fn set_ambient(&mut self, on: bool) -> Reply {
+        if !on {
+            self.ambient_off();
+            return Ok(());
+        }
+        if self.settings.mode != Mode::Listen {
+            return Err(
+                "Hãy chuyển sang Nghe nhạc trước. Khi Hát, micro đã vào tai nghe rồi.".into(),
+            );
+        }
+        if self.sound.is_none() {
+            return Err("Hãy bật tiếng trước.".into());
+        }
+        if !self.ambient_sources(&[]).iter().any(|s| s.chosen) {
+            return Err("Hãy chọn ít nhất một micro để nghe xung quanh.".into());
+        }
+        if !self.settings.ambient_known {
+            self.settings.ambient_known = true;
+            self.save_soon();
+        }
+        self.ambient_on = true;
+        self.update_ambient();
+        Ok(())
+    }
+
+    /// From the keyboard. True when the window has to come up, since the user must first be told
+    /// what this does.
+    pub fn toggle_ambient(&mut self) -> bool {
+        if !self.settings.ambient_known {
+            return self.settings.mode == Mode::Listen;
+        }
+        let _ = self.set_ambient(!self.ambient_on);
+        false
+    }
+
+    /// Changes what is kept about one microphone.
+    fn change_ambient(&mut self, id: &str, change: impl FnOnce(&mut AmbientChoice)) -> Reply {
+        let sources = self.ambient_sources(&[]);
+        if !sources.iter().any(|s| s.id == id) {
+            return Err("Thiết bị này không còn cắm vào máy.".into());
+        }
+        // The first change also makes the suggestion a choice.
+        for source in sources.into_iter().filter(|s| s.chosen || s.id == id) {
+            let choice = AmbientChoice {
+                chosen: source.chosen,
+                level: source.level,
+                name: source.name,
+            };
+            self.settings.ambient.insert(source.id, choice);
+        }
+        if let Some(choice) = self.settings.ambient.get_mut(id) {
+            change(choice);
+        }
+        self.save_soon();
+        Ok(())
+    }
+
+    pub fn choose_ambient(&mut self, id: &str, chosen: bool) -> Reply {
+        let others = |s: &&AmbientSource| s.chosen && s.id != id;
+        let others = self.ambient_sources(&[]).iter().filter(others).count();
+        if chosen && others >= AMBIENT_SLOTS {
+            return Err(format!("Chỉ nghe được {AMBIENT_SLOTS} micro một lúc."));
+        }
+        self.change_ambient(id, |c| c.chosen = chosen)?;
+        if !chosen && others == 0 {
+            self.ambient_off();
+        }
+        self.update_ambient();
+        Ok(())
+    }
+
+    pub fn set_ambient_level(&mut self, id: &str, level: f32) -> Reply<f32> {
+        if !level.is_finite() {
+            return Err("Mức này không dùng được.".into());
+        }
+        let level = level.clamp(0.0, 100.0);
+        self.change_ambient(id, |c| c.level = level)?;
+        self.update_ambient();
+        Ok(level)
     }
 
     pub fn reclaim_default(&mut self) -> Reply {
@@ -614,6 +845,8 @@ impl Session {
         if self.settings.output_id.as_deref() == Some(id) {
             return Ok(());
         }
+        // The next one may be a loudspeaker, and that would howl.
+        self.ambient_off();
         if let Some(sound) = &mut self.sound {
             sound.close_output();
         }
@@ -890,6 +1123,13 @@ impl Session {
             } else if self.restore_pending {
                 self.give_back();
             }
+            // One that was plugged in again, or that another program has let go.
+            if self.ambient_on {
+                let live = self.ambient_live();
+                if self.ambient_wishes().iter().any(|w| !live.contains(&w.id)) {
+                    self.update_ambient();
+                }
+            }
             if let Some(until) = self.listen_until {
                 self.try_to_listen(now >= until);
             }
@@ -929,6 +1169,7 @@ impl Session {
                 self.trouble.music_lost = true;
                 self.refresh_devices();
             }
+            EngineEvent::AmbientLost => self.refresh_devices(),
             EngineEvent::HowlDucked => self.trouble.howl_until = Some(now + HOWL_SHOWN),
             EngineEvent::RecordingFailed { .. } => {
                 self.record_end();

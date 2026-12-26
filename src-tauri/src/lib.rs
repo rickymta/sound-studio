@@ -18,6 +18,7 @@ use sound_dsp::params::{ParamStore, by_key};
 use sound_routing::WindowsEndpoints;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use background::WindowShown;
 use session::{AppState, Reply, Session, Take, describe};
@@ -137,6 +138,41 @@ async fn enable_voice(app: State<'_, App>, handle: AppHandle) -> Reply {
 }
 
 #[tauri::command]
+async fn set_ambient(app: State<'_, App>, handle: AppHandle, on: bool) -> Reply {
+    with_session(app, handle, move |s| s.set_ambient(on)).await?
+}
+
+#[tauri::command]
+async fn choose_ambient(app: State<'_, App>, handle: AppHandle, id: String, on: bool) -> Reply {
+    with_session(app, handle, move |s| s.choose_ambient(&id, on)).await?
+}
+
+#[tauri::command]
+async fn set_ambient_level(
+    app: State<'_, App>,
+    handle: AppHandle,
+    id: String,
+    value: f32,
+) -> Reply<f32> {
+    with_session(app, handle, move |s| s.set_ambient_level(&id, value)).await?
+}
+
+/// Ctrl+Alt+X was pressed, in whatever program.
+fn on_hotkey(handle: &AppHandle) {
+    let handle = handle.clone();
+    // A microphone can take a moment to open, and this is the thread of the window.
+    thread::spawn(move || {
+        let app = handle.state::<App>().inner().clone();
+        let mut session = app.session();
+        let ask = session.toggle_ambient();
+        app.tell(&handle, session);
+        if ask {
+            background::show_window(&handle);
+        }
+    });
+}
+
+#[tauri::command]
 async fn reclaim_default(app: State<'_, App>, handle: AppHandle) -> Reply {
     with_session(app, handle, Session::reclaim_default).await?
 }
@@ -215,13 +251,14 @@ fn set_starts_with_windows(handle: AppHandle, on: bool) -> Reply {
     done.map_err(|_| "Windows không cho đổi mục này.".to_owned())
 }
 
-/// The four levels the interface shows.
+/// The levels the interface shows.
 #[derive(Clone, Serialize)]
 struct Levels {
     mic: f32,
     voice: f32,
     music: f32,
     master: f32,
+    ambient: f32,
 }
 
 impl From<Meters> for Levels {
@@ -231,6 +268,7 @@ impl From<Meters> for Levels {
             voice: m.voice,
             music: m.music,
             master: m.master,
+            ambient: m.ambient,
         }
     }
 }
@@ -286,6 +324,15 @@ pub fn run() {
                 .arg(background::FLAG)
                 .build(),
         )
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        on_hotkey(app);
+                    }
+                })
+                .build(),
+        )
         .manage(WindowShown::default())
         .on_window_event(background::hide_on_close)
         .setup(|app| {
@@ -314,6 +361,10 @@ pub fn run() {
                 _devices: devices.ok(),
                 _sleep: sleep,
             });
+            // Another program may have these keys already; the button still works then.
+            let keys = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyX);
+            let works = app.global_shortcut().register(keys).is_ok();
+            shared.session().set_hotkey(works);
             background::add_tray_icon(app.handle())?;
             // Only a name: without it everything works the same.
             thread::spawn(|| WindowsEndpoints.name_cable());
@@ -338,6 +389,9 @@ pub fn run() {
             start,
             stop,
             enable_voice,
+            set_ambient,
+            choose_ambient,
+            set_ambient_level,
             reclaim_default,
             test_output,
             apply_preset,
