@@ -41,6 +41,7 @@ pub enum ParamId {
     MusicPitch,
     MasterGain,
     AntiHowlOn,
+    AmbientDuckOn,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,7 +64,7 @@ const fn spec(id: ParamId, key: &'static str, min: f32, max: f32, default: f32) 
     }
 }
 
-const COUNT: usize = 36;
+const COUNT: usize = 37;
 
 /// In the order of `ParamId`. The three volumes start where a singer at arm's length and finished
 /// music are about equally loud, a little below what Windows alone would play.
@@ -106,6 +107,7 @@ static SPECS: [ParamSpec; COUNT] = [
     // 3 dB, and the limiter takes back a little.
     spec(ParamId::MasterGain, "masterGain", -60.0, 6.0, 4.5),
     spec(ParamId::AntiHowlOn, "antiHowlOn", 0.0, 1.0, 1.0),
+    spec(ParamId::AmbientDuckOn, "ambientDuckOn", 0.0, 1.0, 1.0),
 ];
 
 pub fn specs() -> &'static [ParamSpec] {

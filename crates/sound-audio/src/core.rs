@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use pitch_shift::PitchShifter;
 use rtrb::{Consumer, Producer, RingBuffer};
 use sound_dsp::SAMPLE_RATE;
+use sound_dsp::ambient::{AMBIENT_SLOTS, AmbientMix};
 use sound_dsp::drift::{DriftResampler, FrameSource, PullStatus};
 use sound_dsp::limiter::{LOOKAHEAD, Limiter};
 use sound_dsp::mixer::{MixBuses, MixFlags, Mixer};
@@ -54,6 +55,8 @@ pub struct Meters {
     pub master: f32,
     /// Music as it arrives, whatever the music volume in the app is.
     pub music_in: f32,
+    /// What is heard of the room, before the volume.
+    pub ambient: f32,
 }
 
 pub(crate) struct Shared {
@@ -62,7 +65,11 @@ pub(crate) struct Shared {
     /// 1 to play, 0 to fade out before the output closes.
     pub playing: AtomicF32,
     pub underruns: AtomicU64,
-    meters: [AtomicF32; 5],
+    /// Level of each microphone for the room, 0 to 100.
+    pub ambient_levels: [AtomicF32; AMBIENT_SLOTS],
+    /// Those are not worth telling: a phone comes and goes.
+    ambient_underruns: AtomicU64,
+    meters: [AtomicF32; 6],
 }
 
 impl Shared {
@@ -71,18 +78,21 @@ impl Shared {
             output_volume: AtomicF32::new(1.0),
             playing: AtomicF32::new(0.0),
             underruns: AtomicU64::new(0),
+            ambient_levels: std::array::from_fn(|_| AtomicF32::new(0.0)),
+            ambient_underruns: AtomicU64::new(0),
             meters: std::array::from_fn(|_| AtomicF32::new(0.0)),
         }
     }
 
     pub fn meters(&self) -> Meters {
-        let [mic, voice, music, master, music_in] = &self.meters;
+        let [mic, voice, music, master, music_in, ambient] = &self.meters;
         Meters {
             mic: mic.take().min(1.0),
             voice: voice.take().min(1.0),
             music: music.take().min(1.0),
             master: master.take().min(1.0),
             music_in: music_in.take().min(1.0),
+            ambient: ambient.take().min(1.0),
         }
     }
 }
@@ -159,10 +169,13 @@ impl Input {
 
 pub(crate) enum Command {
     Mic(Box<Input>),
+    /// A microphone for the room, or none in this place any more.
+    Ambient(usize, Option<Box<Input>>),
     /// Sent when a new output is open.
     Resume {
         mic_target: usize,
         music_target: usize,
+        ambient_targets: [usize; AMBIENT_SLOTS],
         /// How long nothing was played, for the recording.
         gap_frames: usize,
         fade_in_frames: usize,
@@ -204,11 +217,15 @@ struct Blocks {
     music: [f32; MAX_FILL_FRAMES * 2],
     voice: [f32; MAX_FILL_FRAMES * 2],
     take: [f32; MAX_FILL_FRAMES * 2],
+    room: [f32; MAX_FILL_FRAMES],
+    ambient: [f32; MAX_FILL_FRAMES * 2],
 }
 
 pub(crate) struct Core {
     mic: Option<Box<Input>>,
     music: Box<Input>,
+    ambient: [Option<Box<Input>>; AMBIENT_SLOTS],
+    ambient_mix: AmbientMix,
     mixer: Mixer,
     shared: Arc<Shared>,
     commands: Consumer<Command>,
@@ -238,6 +255,8 @@ impl Core {
         let core = Self {
             mic: Some(Box::new(mic)),
             music: Box::new(music),
+            ambient: std::array::from_fn(|_| None),
+            ambient_mix: AmbientMix::new(),
             mixer: Mixer::new(params),
             shared,
             commands,
@@ -253,6 +272,8 @@ impl Core {
                 music: [0.0; MAX_FILL_FRAMES * 2],
                 voice: [0.0; MAX_FILL_FRAMES * 2],
                 take: [0.0; MAX_FILL_FRAMES * 2],
+                room: [0.0; MAX_FILL_FRAMES],
+                ambient: [0.0; MAX_FILL_FRAMES * 2],
             }),
         };
         (core, command_in, trash_out)
@@ -275,11 +296,16 @@ impl Core {
         {
             let old = match command {
                 Command::Mic(input) => self.mic.replace(input).map(Trash::Input),
+                Command::Ambient(slot, input) => {
+                    self.ambient_mix.restart(slot);
+                    std::mem::replace(&mut self.ambient[slot], input).map(Trash::Input)
+                }
                 Command::Record(tap) => self.tap.replace(tap).map(Trash::Tap),
                 Command::EndRecord => self.tap.take().map(Trash::Tap),
                 Command::Resume {
                     mic_target,
                     music_target,
+                    ambient_targets,
                     gap_frames,
                     fade_in_frames,
                 } => {
@@ -287,6 +313,11 @@ impl Core {
                         mic.set_target(mic_target);
                     }
                     self.music.set_target(music_target);
+                    for (input, target) in self.ambient.iter_mut().zip(ambient_targets) {
+                        if let Some(input) = input {
+                            input.set_target(target);
+                        }
+                    }
                     if let Some(tap) = &mut self.tap {
                         tap.push_silence(gap_frames);
                     }
@@ -315,24 +346,46 @@ impl Core {
             music,
             voice,
             take,
+            room,
+            ambient,
         } = &mut *self.blocks;
         let mic = &mut mic[..frames];
         let music = &mut music[..frames * 2];
         let voice = &mut voice[..frames * 2];
         let take = &mut take[..frames * 2];
+        let room = &mut room[..frames];
+        let ambient = &mut ambient[..frames * 2];
 
         match &mut self.mic {
             Some(input) => input.pull(mic, &self.shared.underruns),
             None => mic.fill(0.0),
         }
         self.music.pull(music, &self.shared.underruns);
-        let [mic_peak, voice_peak, music_peak, master_peak, music_in_peak] = &self.shared.meters;
+        ambient.fill(0.0);
+        for (slot, input) in self.ambient.iter_mut().enumerate() {
+            if let Some(input) = input {
+                input.pull(room, &self.shared.ambient_underruns);
+                let level = self.shared.ambient_levels[slot].get();
+                self.ambient_mix.add(slot, room, level, ambient);
+            }
+        }
+        self.ambient_mix.finish(ambient);
+        let [
+            mic_peak,
+            voice_peak,
+            music_peak,
+            master_peak,
+            music_in_peak,
+            ambient_peak,
+        ] = &self.shared.meters;
+        ambient_peak.raise(ambient);
         mic_peak.raise(mic);
         music_in_peak.raise(music);
 
         let volume = self.shared.output_volume.get();
         let buses = MixBuses {
             mic,
+            ambient,
             music,
             voice,
             mix: stereo,
@@ -513,6 +566,7 @@ mod tests {
             ParamId::MasterGain,
             ParamId::AntiHowlOn,
             ParamId::MusicFxOn,
+            ParamId::AmbientDuckOn,
         ] {
             params.set(id, 0.0);
         }
@@ -538,6 +592,7 @@ mod tests {
             let command = Command::Resume {
                 mic_target: 256,
                 music_target: 960,
+                ambient_targets: [960; AMBIENT_SLOTS],
                 gap_frames,
                 fade_in_frames: 480,
             };
@@ -614,6 +669,52 @@ mod tests {
             (voice - music).abs() < 8.0,
             "voice {voice} dB, music {music} dB"
         );
+    }
+
+    #[test]
+    fn the_room_is_played_but_not_recorded_and_can_come_and_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = rig();
+        rig.resume(0);
+        rig.run(60, 0.0, 0.0);
+        let (recorder, tap) = Recorder::start(dir.path()).unwrap();
+        assert!(rig.commands.push(Command::Record(Box::new(tap))).is_ok());
+        let (mut room, mut fresh) = input(1);
+        fresh.set_target(256);
+        rig.shared.ambient_levels[2].set(40.0);
+        let add = Command::Ambient(2, Some(Box::new(fresh)));
+        assert!(rig.commands.push(add).is_ok());
+        let mut loudest = 0.0_f32;
+        for block in 0..200 {
+            for i in 0..BLOCK {
+                let t = (block * BLOCK + i) as f32 / SAMPLE_RATE as f32;
+                let _ = room.push(0.1 * (t * 1000.0 * std::f32::consts::TAU).sin());
+            }
+            let out = rig.run(1, 0.0, 0.0);
+            loudest = out.iter().fold(loudest, |p, x| p.max(x.abs()));
+        }
+        assert!((loudest - 0.1).abs() < 0.01, "{loudest}");
+        assert!(rig.shared.meters().ambient > 0.09);
+        // The microphone dies, and later it is taken out.
+        assert!(
+            rig.run(20, 0.0, 0.0)
+                .iter()
+                .skip(4000)
+                .all(|&x| x.abs() < 1e-4)
+        );
+        assert!(rig.commands.push(Command::Ambient(2, None)).is_ok());
+        rig.run(1, 0.0, 0.0);
+        assert!(matches!(rig.trash.pop(), Ok(Trash::Input(_))));
+        assert_eq!(rig.shared.underruns.load(Ordering::Relaxed), 0);
+
+        assert!(rig.commands.push(Command::EndRecord).is_ok());
+        rig.run(1, 0.0, 0.0);
+        let folder = recorder.folder().to_owned();
+        recorder.stop();
+        for name in ["tron.wav", "giong.wav", "nhac.wav"] {
+            let mut wav = hound::WavReader::open(folder.join(name)).unwrap();
+            assert!(wav.samples::<i32>().all(|s| s.unwrap() == 0), "{name}");
+        }
     }
 
     #[test]

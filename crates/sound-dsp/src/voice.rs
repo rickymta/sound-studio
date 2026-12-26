@@ -239,9 +239,11 @@ mod tests {
                 }
                 let mic = noise.block(128, -20.0);
                 let mut music = noise.block(256, -20.0);
+                let ambient = noise.block(256, -20.0);
                 let (mut voice, mut mix) = ([0.0; 256], [0.0; 256]);
                 let buses = crate::mixer::MixBuses {
                     mic: &mic,
+                    ambient: &ambient,
                     music: &mut music,
                     voice: &mut voice,
                     mix: &mut mix,

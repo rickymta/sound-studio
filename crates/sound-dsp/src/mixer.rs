@@ -1,5 +1,6 @@
 //! Joins voice and music into what the speaker plays.
 
+use crate::ambient::AmbientDuck;
 use crate::duck::Ducker;
 use crate::howl::HowlAction;
 use crate::limiter::Limiter;
@@ -15,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct MixBuses<'a> {
     /// The raw microphone, mono.
     pub mic: &'a [f32],
+    /// What the listener hears of the room. It goes to the speaker only.
+    pub ambient: &'a [f32],
     /// In: the music. Out: the music after its own controls.
     pub music: &'a mut [f32],
     /// Out: the voice after its effects.
@@ -43,6 +46,7 @@ pub struct Mixer {
     voice: VoiceChain,
     music: MusicChain,
     ducker: Ducker,
+    ambient_duck: AmbientDuck,
     master: Smoothed,
     /// Windows' volume for voice and music; `None` until the first block.
     external: Option<[Ramp; 2]>,
@@ -62,6 +66,7 @@ impl Mixer {
             voice: VoiceChain::new(params.clone()),
             music: MusicChain::new(params.clone()),
             ducker: Ducker::new(),
+            ambient_duck: AmbientDuck::new(),
             master: master(&params),
             external: None,
             limiter: Limiter::new(),
@@ -95,7 +100,10 @@ impl Mixer {
         ramps[0].set(ext[0]);
         ramps[1].set(ext[1]);
 
-        debug_assert!([b.music.len(), b.voice.len(), b.mix.len()] == [b.mic.len() * 2; 3]);
+        debug_assert!(
+            [b.music.len(), b.voice.len(), b.mix.len(), b.ambient.len()] == [b.mic.len() * 2; 4]
+        );
+        let duck_on = self.params.is_on(ParamId::AmbientDuckOn);
         if self.voice.process(b.mic, b.voice) == HowlAction::Ducked {
             self.flags.howl_ducked.store(true, Ordering::Relaxed);
         }
@@ -108,18 +116,21 @@ impl Mixer {
             self.params.is_on(ParamId::DuckOn),
             self.params.get(ParamId::DuckSensitivity),
         );
-        for ((voice, music), mix) in b
+        for (((voice, music), ambient), mix) in b
             .voice
             .as_chunks::<2>()
             .0
             .iter()
-            .zip(b.music.as_chunks_mut::<2>().0)
+            .zip(b.music.as_chunks::<2>().0)
+            .zip(b.ambient.as_chunks::<2>().0)
             .zip(b.mix.as_chunks_mut::<2>().0)
         {
             let master = self.master.next();
-            let [voice_ext, music_ext] = [ramps[0].next() * master, ramps[1].next() * master];
+            let duck = self.ambient_duck.next(ambient[0], duck_on);
+            let voice_ext = ramps[0].next() * master;
+            let music_ext = ramps[1].next() * master * duck;
             for side in 0..2 {
-                mix[side] = voice[side] * voice_ext + music[side] * music_ext;
+                mix[side] = (voice[side] + ambient[side]) * voice_ext + music[side] * music_ext;
             }
         }
         self.limiter.process(b.mix);
@@ -153,6 +164,18 @@ mod tests {
     }
 
     fn run(m: &mut Mixer, mic: &[f32], music: &[f32], block: usize, ext: (f32, f32)) -> Out {
+        let room = vec![0.0; music.len()];
+        run_in_room(m, mic, &room, music, block, ext)
+    }
+
+    fn run_in_room(
+        m: &mut Mixer,
+        mic: &[f32],
+        room: &[f32],
+        music: &[f32],
+        block: usize,
+        ext: (f32, f32),
+    ) -> Out {
         let mut out = Out {
             voice: vec![9.0; music.len()],
             music: music.to_vec(),
@@ -162,6 +185,7 @@ mod tests {
             let at = 2 * i * block..2 * (i * block + mic.len());
             let b = MixBuses {
                 mic,
+                ambient: &room[at.clone()],
                 music: &mut out.music[at.clone()],
                 voice: &mut out.voice[at.clone()],
                 mix: &mut out.mix[at],
@@ -315,6 +339,26 @@ mod tests {
         assert!((rms_db(&out.music) - rms_db(&music)).abs() < 0.1);
         let out = run(&mut m, &leak(0.5), &music, 128, (1.0, 1.0));
         assert!((rms_db(&out.music) - rms_db(&music)).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_room_is_heard_over_softer_music_but_only_in_the_mix() {
+        let p = plain();
+        p.set(ParamId::AmbientDuckOn, 1.0);
+        let mut m = Mixer::new(p);
+        let frames = 5 * 48_000;
+        let music = stereo(&sine(1000.0, 0.2, frames));
+        let hum = stereo(&Noise::new(8).block(frames, -60.0));
+        let silence = vec![0.0; frames];
+        run_in_room(&mut m, &silence, &hum, &music, 128, (1.0, 1.0));
+        let voice = stereo(&sine(300.0, 0.1, frames));
+        let out = run_in_room(&mut m, &silence, &voice, &music, 128, (1.0, 1.0));
+        // The recording gets the voice and music tracks, which know nothing of the room.
+        assert!((peak(&out.music[48_000..]) - 0.2).abs() < 0.002);
+        assert_eq!(peak(&out.voice), 0.0);
+        let expected = 0.1 + 0.2 * db_to_gain(-9.0);
+        let got = peak(&out.mix[48_000..96_000]);
+        assert!((got - expected).abs() < 0.005, "{got} not {expected}");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer};
 use sound_dsp::SAMPLE_RATE;
+use sound_dsp::ambient::{AMBIENT_FADE_MS, AMBIENT_SLOTS};
 use sound_dsp::mixer::MixFlags;
 use sound_dsp::params::ParamStore;
 
@@ -18,6 +19,7 @@ use crate::devices::{
     AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, SHARED_PERIOD_LIMIT_MS,
     choose_output_mode, list_devices,
 };
+use crate::phone::PhoneLink;
 use crate::recorder::{RecordError, RecordResult, Recorder};
 use crate::stream::{ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_render};
 use crate::volume::{VolumeFollow, follow_volume, missing_when_exclusive};
@@ -29,6 +31,8 @@ const MUSIC_SPARE_MS: u32 = 20;
 /// Only for outputs with a long period, which are too slow for singing anyway. With short
 /// periods the voice gets by without.
 const VOICE_SPARE_MS: u32 = 5;
+/// The phone plugin sends 10 ms at a time, from a thread that can wake late.
+const PHONE_FILL: usize = SAMPLE_RATE as usize * 25 / 1000;
 const START_FADE_FRAMES: usize = SAMPLE_RATE as usize / 2;
 const SWITCH_FADE_FRAMES: usize = SAMPLE_RATE as usize / 10;
 /// Slightly longer than the fade itself, plus what still waits in the device.
@@ -36,6 +40,17 @@ const FADE_OUT: Duration = Duration::from_millis(80);
 const LIMITER_MS: f32 = 1.0;
 /// What Windows' own mixing adds, as measured on the onboard speakers.
 const SHARED_EXTRA_MS: f32 = 4.0;
+
+/// Stands where the id of a microphone would, for the phone that DeckStudio sends.
+pub const PHONE_ID: &str = "phone";
+
+/// A microphone through which the room is to be heard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmbientWish {
+    pub id: String,
+    /// 0 to 100.
+    pub level: f32,
+}
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -50,8 +65,12 @@ pub enum EngineEvent {
     MicLost,
     OutputLost,
     MusicLost,
+    /// One of the microphones for the room; the others go on.
+    AmbientLost,
     HowlDucked,
-    RecordingFailed { disk_full: bool },
+    RecordingFailed {
+        disk_full: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,6 +197,29 @@ fn in_use(lost: impl Iterator<Item = Lost>, streams: &[Option<StreamId>]) -> Vec
         .collect()
 }
 
+enum Room {
+    Microphone(Mic),
+    Phone(PhoneLink),
+}
+
+struct Ambient {
+    id: String,
+    from: Room,
+}
+
+impl Ambient {
+    /// How much of it to keep waiting for this output.
+    fn fill(&self, output: &Opened) -> usize {
+        match &self.from {
+            Room::Microphone(mic) => voice_fill(mic.stream.opened(), output),
+            Room::Phone(_) => {
+                let played = u64::from(output.period_frames) * u64::from(SAMPLE_RATE);
+                PHONE_FILL + played.div_ceil(u64::from(output.format.rate)) as usize
+            }
+        }
+    }
+}
+
 struct Output {
     stream: StreamHandle,
     id: StreamId,
@@ -200,6 +242,7 @@ pub struct Engine {
     reports: Reports,
     lost: Receiver<Lost>,
     mic: Option<Mic>,
+    ambient: [Option<Ambient>; AMBIENT_SLOTS],
     output: Option<Output>,
     music: StreamHandle,
     music_id: StreamId,
@@ -228,7 +271,12 @@ impl Engine {
 
         let (mic_stream, mic_input) = match mic {
             Some(mic) => {
-                let (stream, input) = open_mic(&mic.id, &mut reports)?;
+                let (stream, input) = open_mic(
+                    &mic.id,
+                    OpenMode::Exclusive,
+                    EngineEvent::MicLost,
+                    &mut reports,
+                )?;
                 (Some(stream), input)
             }
             // Never filled, so silent.
@@ -255,6 +303,7 @@ impl Engine {
             reports,
             lost,
             mic: mic_stream,
+            ambient: std::array::from_fn(|_| None),
             output: None,
             music,
             music_id,
@@ -337,6 +386,9 @@ impl Engine {
                 .as_ref()
                 .map_or(1, |m| voice_fill(m.stream.opened(), &opened)),
             music_target: music_fill(self.music.opened(), &opened),
+            ambient_targets: std::array::from_fn(|i| {
+                self.ambient[i].as_ref().map_or(1, |a| a.fill(&opened))
+            }),
             gap_frames: gap as usize,
             fade_in_frames,
         });
@@ -349,7 +401,12 @@ impl Engine {
         self.mic = None;
         let devices = list_devices()?;
         check_mic(device(&devices, id)?)?;
-        let (mic, mut input) = open_mic(id, &mut self.reports)?;
+        let (mic, mut input) = open_mic(
+            id,
+            OpenMode::Exclusive,
+            EngineEvent::MicLost,
+            &mut self.reports,
+        )?;
         if let Some(output) = &self.output {
             input.set_target(voice_fill(mic.stream.opened(), output.stream.opened()));
         }
@@ -363,6 +420,74 @@ impl Engine {
         self.mic = None;
     }
 
+    /// Hears the room through these microphones and no others. One that does not open is left
+    /// out; call it again to try again.
+    pub fn set_ambient(&mut self, wanted: &[AmbientWish]) {
+        let mut leaves = false;
+        for (slot, ambient) in self.ambient.iter().enumerate() {
+            let Some(ambient) = ambient else { continue };
+            let level = wanted.iter().find(|w| w.id == ambient.id).map(|w| w.level);
+            leaves |= level.is_none();
+            self.shared.ambient_levels[slot].set(level.unwrap_or(0.0));
+        }
+        if leaves {
+            thread::sleep(Duration::from_millis(AMBIENT_FADE_MS));
+            for slot in 0..AMBIENT_SLOTS {
+                let gone = |a: &Ambient| wanted.iter().all(|w| w.id != a.id);
+                if self.ambient[slot].as_ref().is_some_and(gone) {
+                    self.ambient[slot] = None;
+                    self.send(Command::Ambient(slot, None));
+                }
+            }
+        }
+        for wish in wanted {
+            if self.ambient.iter().flatten().any(|a| a.id == wish.id) {
+                continue;
+            }
+            let Some(slot) = self.ambient.iter().position(Option::is_none) else {
+                return;
+            };
+            let Ok((ambient, mut input)) = self.open_ambient(&wish.id) else {
+                continue;
+            };
+            if let Some(output) = &self.output {
+                input.set_target(ambient.fill(output.stream.opened()));
+            }
+            self.shared.ambient_levels[slot].set(wish.level);
+            self.ambient[slot] = Some(ambient);
+            self.send(Command::Ambient(slot, Some(Box::new(input))));
+        }
+    }
+
+    fn open_ambient(&mut self, id: &str) -> Result<(Ambient, Input), AudioError> {
+        let (from, input) = if id == PHONE_ID {
+            let (producer, input) = input(1);
+            (Room::Phone(PhoneLink::open(producer)?), input)
+        } else {
+            check_mic(device(&list_devices()?, id)?)?;
+            // Shared, so that calls can use the same microphone at the same time.
+            let mode = OpenMode::SharedLowLatency;
+            let lost = EngineEvent::AmbientLost;
+            let (mic, input) = open_mic(id, mode, lost, &mut self.reports)?;
+            (Room::Microphone(mic), input)
+        };
+        let id = id.to_owned();
+        Ok((Ambient { id, from }, input))
+    }
+
+    /// The microphones through which the room is heard right now.
+    pub fn ambient_live(&self) -> Vec<String> {
+        self.ambient
+            .iter()
+            .flatten()
+            .filter(|a| match &a.from {
+                Room::Microphone(_) => true,
+                Room::Phone(link) => link.connected(),
+            })
+            .map(|a| a.id.clone())
+            .collect()
+    }
+
     fn send(&mut self, command: Command) {
         while self.trash.pop().is_ok() {}
         // 32 commands without a single period played in between do not happen.
@@ -372,14 +497,27 @@ impl Engine {
     /// What happened since the last call. Call it often; it also frees memory.
     pub fn poll(&mut self) -> Vec<EngineEvent> {
         while self.trash.pop().is_ok() {}
-        let mut events: Vec<_> = in_use(
-            self.lost.try_iter(),
+        let lost: Vec<_> = self.lost.try_iter().collect();
+        let mut events = Vec::new();
+        for slot in 0..AMBIENT_SLOTS {
+            let broken = self.ambient[slot].as_ref().is_some_and(|a| match &a.from {
+                Room::Microphone(mic) => lost.iter().any(|l| l.stream == mic.id),
+                Room::Phone(_) => false,
+            });
+            if broken {
+                self.ambient[slot] = None;
+                self.send(Command::Ambient(slot, None));
+                events.push(EngineEvent::AmbientLost);
+            }
+        }
+        events.extend(in_use(
+            lost.into_iter(),
             &[
                 self.mic.as_ref().map(|m| m.id),
                 self.output.as_ref().map(|o| o.id),
                 Some(self.music_id),
             ],
-        );
+        ));
         if events.contains(&EngineEvent::MicLost) {
             self.mic = None;
         }
@@ -435,15 +573,15 @@ impl Engine {
     }
 }
 
-fn open_mic(id: &str, reports: &mut Reports) -> Result<(Mic, Input), AudioError> {
+fn open_mic(
+    id: &str,
+    mode: OpenMode,
+    when_lost: EngineEvent,
+    reports: &mut Reports,
+) -> Result<(Mic, Input), AudioError> {
     let (producer, mut input) = input(1);
-    let (stream_id, lost) = reports.stream(EngineEvent::MicLost);
-    let stream = open_capture(
-        id,
-        OpenMode::Exclusive,
-        Box::new(MicSink::new(producer)),
-        lost,
-    )?;
+    let (stream_id, lost) = reports.stream(when_lost);
+    let stream = open_capture(id, mode, Box::new(MicSink::new(producer)), lost)?;
     input.rate = stream.opened().format.rate;
     let mic = Mic {
         stream,

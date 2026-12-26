@@ -20,6 +20,7 @@ pub(crate) fn flush(x: f32) -> f32 {
     if x.abs() < 1e-15 { 0.0 } else { x }
 }
 
+pub mod ambient;
 pub mod biquad;
 pub mod compressor;
 // Its test uses a call that newer clippy versions object to.
