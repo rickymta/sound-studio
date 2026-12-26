@@ -18,7 +18,7 @@ Cần Windows 10 hoặc 11, bản 64-bit.
 3. Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Bấm **More info → Run anyway** nếu bạn tải từ đúng trang trên. Muốn chắc hơn, so mã SHA-256 với `SHA256SUMS.txt` đi kèm bản phát hành:
 
    ```powershell
-   Get-FileHash .\SoundStudio_0.0.3_windows-x64-setup.exe
+   Get-FileHash .\SoundStudio_0.0.2_windows-x64-setup.exe
    ```
 
 4. Nếu đang dùng **FxSound**, hãy thoát hẳn và tắt mục tự mở cùng Windows của nó. Hai app sẽ giành nhau loa mặc định.
