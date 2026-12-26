@@ -28,3 +28,8 @@ Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnp
 | Mở app sau khi vừa dùng Hát | Vào Nghe nhạc, tự bật tiếng, micro không mở, tai nghe giữ nguyên mức | Chưa làm |
 | Bật Mở cùng Windows rồi khởi động lại | App chạy ẩn, tự Nghe nhạc, giữ được loa | Chưa làm |
 | Ngủ rồi thức khi Nghe nhạc | Tự bật lại trong 1 phút | Chưa làm |
+| Xuyên âm: lõi với micro fifine và plugin DeckStudio, điện thoại giả | Cả hai cùng vào, mức đúng, đóng mở sạch | Đạt. Âm 0,1 từ điện thoại giả giữ đều 25 giây; loa để -60 dB nên chưa nghe bằng tai |
+| Xuyên âm với fifine, nghe bằng tai nghe | Nghe rõ người bên cạnh, nhạc hạ khi có tiếng nói | Chưa làm |
+| Xuyên âm với điện thoại thật | Nghe được, không lẫn vào nhạc khi tắt xuyên âm | Chưa làm |
+| Ctrl+Alt+X khi app ẩn | Bật tắt ngay | Chưa làm |
+| Rút rồi cắm lại micro khi xuyên âm | Nhạc vẫn chạy, micro tự nối lại | Chưa làm |

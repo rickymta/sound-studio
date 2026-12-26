@@ -653,7 +653,7 @@ impl Session {
     }
 
     fn ambient_live(&self) -> Vec<String> {
-        let sound = self.sound.as_ref().filter(|_| self.ambient_on);
+        let sound = self.sound.as_ref();
         sound.map(|s| s.ambient_live()).unwrap_or_default()
     }
 
@@ -700,31 +700,31 @@ impl Session {
             .collect()
     }
 
+    /// A chosen phone is taken, silently, also while the room is not to be heard: otherwise
+    /// DeckStudio plays it into the cable, and it would be heard with the music.
     fn ambient_wishes(&self) -> Vec<AmbientWish> {
+        let on = self.ambient_on;
         self.ambient_sources(&[])
             .into_iter()
             .filter(|s| s.chosen && s.status != AmbientStatus::Unplugged)
+            .filter(|s| on || s.id == PHONE_ID)
             .map(|s| AmbientWish {
                 id: s.id,
-                level: s.level,
+                level: if on { s.level } else { 0.0 },
             })
             .collect()
     }
 
     fn update_ambient(&mut self) {
-        if self.ambient_on {
-            let wishes = self.ambient_wishes();
-            if let Some(sound) = &mut self.sound {
-                sound.set_ambient(&wishes);
-            }
+        let wishes = self.ambient_wishes();
+        if let Some(sound) = &mut self.sound {
+            sound.set_ambient(&wishes);
         }
     }
 
     fn ambient_off(&mut self) {
-        if std::mem::take(&mut self.ambient_on)
-            && let Some(sound) = &mut self.sound
-        {
-            sound.set_ambient(&[]);
+        if std::mem::take(&mut self.ambient_on) {
+            self.update_ambient();
         }
     }
 
@@ -1124,11 +1124,9 @@ impl Session {
                 self.give_back();
             }
             // One that was plugged in again, or that another program has let go.
-            if self.ambient_on {
-                let live = self.ambient_live();
-                if self.ambient_wishes().iter().any(|w| !live.contains(&w.id)) {
-                    self.update_ambient();
-                }
+            let live = self.ambient_live();
+            if self.ambient_wishes().iter().any(|w| !live.contains(&w.id)) {
+                self.update_ambient();
             }
             if let Some(until) = self.listen_until {
                 self.try_to_listen(now >= until);

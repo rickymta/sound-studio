@@ -2,7 +2,8 @@
 
 Phần mềm âm thanh cho Windows, gồm hai việc trong một app:
 
-- **Nghe nhạc:** làm đẹp và làm to mọi tiếng của máy, từ YouTube, Spotify, phim, game. Không mở micro.
+- **Nghe nhạc:** làm đẹp và làm to mọi tiếng của máy, từ YouTube, Spotify, phim, game. Micro chỉ mở khi bạn bật **Xuyên âm**.
+- **Xuyên âm:** đang đeo tai nghe vẫn nghe được người bên cạnh, qua micro của máy và cả micro điện thoại.
 - **Hát:** thu micro, thêm echo, vang, nén, chỉnh âm sắc, trộn với nhạc đang phát từ bất kỳ app nào rồi đưa ra loa bạn chọn.
 
 Miễn phí, mã nguồn mở, không quảng cáo, không cần tài khoản, không gửi dữ liệu đi đâu.
@@ -80,6 +81,20 @@ Khung **Nhạc** xử lý mọi tiếng của máy. Công tắc **Làm đẹp nh
 | Tự cân độ to | Kéo các bài về cùng độ to, thay đổi chậm. Nên tắt khi nghe nhạc cổ điển hoặc xem phim |
 | Tông | Nâng hoặc hạ tông nhạc, tối đa 6 nửa cung |
 
+### Xuyên âm
+
+Nghe tiếng xung quanh qua micro mà không cần tháo tai nghe. Chỉ có khi Nghe nhạc.
+
+1. Đeo tai nghe. **Đừng dùng với loa ngoài**: micro thu lại tiếng loa và sẽ hú rất to.
+2. Chọn một hoặc nhiều micro (tối đa 4), mỗi micro có **Mức nghe** riêng.
+3. Bật **Nghe xung quanh**, hoặc bấm **Ctrl+Alt+X** ở bất cứ đâu, kể cả khi app đang ẩn.
+
+- **Hạ nhạc khi có tiếng** làm nhạc nhỏ lại khi có người nói hay chuông reo. Tiếng ồn đều như quạt thì không.
+- Tiếng xung quanh không vào file thu âm. Zoom, Zalo vẫn dùng được cùng micro đó.
+- Đổi loa, chuyển sang Hát, tắt tiếng, máy ngủ hoặc mở lại app thì xuyên âm tự tắt. Micro không bao giờ tự mở.
+- Micro Bluetooth không có trong danh sách, vì mở nó sẽ làm nhạc trong tai nghe xuống chất lượng cuộc gọi.
+- **Dùng điện thoại làm micro:** cần [DeckStudio](https://github.com/rickymta/deck-studio) bản sau v0.0.6. Bật micro điện thoại trong DeckStudio rồi chọn **Điện thoại** ở đây. Khi đang chọn, app khác không dùng được micro điện thoại đó.
+
 **Âm lượng nhạc** và **Mạnh mẽ** được nhớ riêng cho Nghe nhạc và Hát, để khi hát nhạc không át giọng.
 
 ## Hát
@@ -146,7 +161,7 @@ Khi có việc cần để ý, app hiện thông báo ở góc phải dưới, n
 ```text
 YouTube, Spotify, game…  →  SoundStudio (CABLE Input)  →  CABLE Output  →  hiệu ứng nhạc ─┐
                                                                             ├→  trộn  →  chặn đỉnh  →  loa bạn chọn
-Micro (chỉ khi Hát)      ────────────────────────────────→  hiệu ứng giọng ─┘
+Micro (Hát, Xuyên âm)    ────────────────────────────────→  hiệu ứng giọng ─┘
 ```
 
 Khi tiếng đang bật, một chương trình nhỏ tên `sound-guard` chạy kèm. Nếu app bị tắt đột ngột, nó trả lại loa mặc định ngay. Nếu mất điện, nó làm việc đó ở lần đăng nhập kế tiếp.

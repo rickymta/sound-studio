@@ -64,6 +64,7 @@ impl Audio for FakeAudio {
             .log
             .push(format!("start {}{mic}{shared}", config.output_id));
         world.params = Some(params);
+        world.ambient.clear();
         drop(world);
         Ok(Box::new(FakeSound(self.0.clone())))
     }
@@ -1032,6 +1033,15 @@ fn several_microphones_each_with_a_level() {
     rig.log();
     rig.session.set_ambient(true).unwrap();
     assert_eq!(rig.log(), ["room [mic=60 phone=100]"]);
+    // Else DeckStudio would play the phone into the cable, and into the music.
+    rig.session.set_ambient(false).unwrap();
+    assert_eq!(rig.log(), ["room [phone=0]"]);
+    assert_eq!(rig.room(PHONE_ID).status, AmbientStatus::Off);
+    rig.session.stop();
+    rig.session.start().unwrap();
+    rig.session.tick(Instant::now());
+    assert_eq!(rig.log().last().unwrap(), "room [phone=0]");
+    rig.session.set_ambient(true).unwrap();
     rig.session.choose_ambient("mic", false).unwrap();
     rig.session.choose_ambient(PHONE_ID, false).unwrap();
     assert!(!rig.hears());

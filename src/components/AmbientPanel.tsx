@@ -111,6 +111,12 @@ function Source({ source }: { source: AmbientSource }) {
       {chosen && (
         <div className="pl-6">
           <AmbientLevel source={source} />
+          {id === 'phone' && (
+            <p className="mt-1 text-xs text-muted">
+              Khi được chọn, điện thoại chỉ nói vào đây. Muốn dùng nó làm micro cho Zoom, hãy bỏ
+              chọn.
+            </p>
+          )}
         </div>
       )}
     </li>

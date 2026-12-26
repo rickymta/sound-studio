@@ -2,6 +2,11 @@
 
 Các thay đổi đáng chú ý của SoundStudio.
 
+## Chưa phát hành
+
+- **Xuyên âm** khi Nghe nhạc: nghe tiếng xung quanh qua một hoặc nhiều micro mà không tháo tai nghe. Mỗi micro có mức riêng, nhạc tự nhỏ lại khi có người nói, bật tắt bằng Ctrl+Alt+X.
+- Dùng được cả micro điện thoại, cần DeckStudio bản sau v0.0.6.
+
 ## v0.0.2 - 2026-12-26
 
 - Sửa tiếng xước, giật nhẹ khi nghe nhạc trên tai nghe hoặc loa có nhịp 10 ms (như Razer USB). Bộ đệm nhạc quá sát nên hay bị cạn, và app chỉ xếp sẵn một nhịp cho loa nên trễ một chút là bị ngắt 10 ms. Giọng hát khi bật **Luôn dùng chung loa** cũng được sửa.
