@@ -26,10 +26,9 @@ Miễn phí, mã nguồn mở, không quảng cáo, không cần tài khoản, k
 
 ## Có gì mới
 
-Bản **v0.0.2**:
+Bản **v0.0.3**:
 
-- Hết tiếng xước, rè và ngắt quãng khi nghe nhạc trên tai nghe hoặc loa có nhịp 10 ms, như Razer USB. Giọng hát khi bật **Luôn dùng chung loa** cũng được sửa.
-- Bộ chọn loa của Windows hiện tên **SoundStudio (VB-Audio Virtual Cable)** thay cho CABLE Input.
+- **Xuyên âm** khi Nghe nhạc: nghe người bên cạnh qua một hoặc nhiều micro mà không tháo tai nghe. Nhạc tự nhỏ lại khi có người nói. Bật tắt bằng **Ctrl+Alt+X**. Xem [cách dùng](#xuyên-âm).
 
 Các bản trước: xem [CHANGELOG.md](CHANGELOG.md).
 
@@ -42,7 +41,7 @@ Cần Windows 10 hoặc 11, bản 64-bit.
 3. Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Bấm **More info → Run anyway** nếu bạn tải từ đúng trang trên. Muốn chắc hơn, so mã SHA-256 với `SHA256SUMS.txt` đi kèm bản phát hành:
 
    ```powershell
-   Get-FileHash .\SoundStudio_0.0.2_windows-x64-setup.exe
+   Get-FileHash .\SoundStudio_0.0.3_windows-x64-setup.exe
    ```
 
 4. Nếu đang dùng **FxSound**, hãy thoát hẳn và tắt mục tự mở cùng Windows của nó. Hai app sẽ giành nhau loa mặc định.
@@ -93,7 +92,7 @@ Nghe tiếng xung quanh qua micro mà không cần tháo tai nghe. Chỉ có khi
 - Tiếng xung quanh không vào file thu âm. Zoom, Zalo vẫn dùng được cùng micro đó.
 - Đổi loa, chuyển sang Hát, tắt tiếng, máy ngủ hoặc mở lại app thì xuyên âm tự tắt. Micro không bao giờ tự mở.
 - Micro Bluetooth không có trong danh sách, vì mở nó sẽ làm nhạc trong tai nghe xuống chất lượng cuộc gọi.
-- **Dùng điện thoại làm micro:** cần [DeckStudio](https://github.com/rickymta/deck-studio) bản sau v0.0.6. Bật micro điện thoại trong DeckStudio rồi chọn **Điện thoại** ở đây. Khi đang chọn, app khác không dùng được micro điện thoại đó.
+- **Dùng điện thoại làm micro:** cần [DeckStudio](https://github.com/rickymta/deck-studio) bản sau v0.0.6 (chưa phát hành). Bật micro điện thoại trong DeckStudio rồi chọn **Điện thoại** ở đây. Khi đang chọn, app khác không dùng được micro điện thoại đó.
 
 **Âm lượng nhạc** và **Mạnh mẽ** được nhớ riêng cho Nghe nhạc và Hát, để khi hát nhạc không át giọng.
 

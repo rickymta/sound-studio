@@ -2,10 +2,10 @@
 
 Các thay đổi đáng chú ý của SoundStudio.
 
-## Chưa phát hành
+## v0.0.3 - 2026-12-26
 
 - **Xuyên âm** khi Nghe nhạc: nghe tiếng xung quanh qua một hoặc nhiều micro mà không tháo tai nghe. Mỗi micro có mức riêng, nhạc tự nhỏ lại khi có người nói, bật tắt bằng Ctrl+Alt+X.
-- Dùng được cả micro điện thoại, cần DeckStudio bản sau v0.0.6.
+- Dùng được cả micro điện thoại, cần DeckStudio bản sau v0.0.6 (chưa phát hành).
 
 ## v0.0.2 - 2026-12-26
 
