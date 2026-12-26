@@ -2,6 +2,11 @@
 
 Các thay đổi đáng chú ý của SoundStudio.
 
+## v0.0.2 - 2026-12-26
+
+- Sửa tiếng xước, giật nhẹ khi nghe nhạc trên tai nghe hoặc loa có nhịp 10 ms (như Razer USB): bộ đệm nhạc quá sát nên liên tục bị cạn. Giọng hát khi bật **Luôn dùng chung loa** cũng được sửa.
+- Trong danh sách loa của Windows, CABLE Input nay hiện là **SoundStudio (VB-Audio Virtual Cable)**. Gỡ app thì tên cũ trở lại.
+
 ## v0.0.1 - 2026-12-25
 
 Bản đầu tiên.

@@ -584,7 +584,7 @@ impl Session {
             return Ok(());
         }
         self.routing.reclaim().map_err(|_| {
-            "Windows không cho chuyển loa. Hãy tự chọn CABLE Input trong cài đặt âm thanh."
+            "Windows không cho chuyển loa. Hãy tự chọn SoundStudio (hoặc CABLE Input) trong cài đặt âm thanh."
                 .to_owned()
         })?;
         self.trouble.default_taken = false;

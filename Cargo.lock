@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "pitch-shift"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cc",
 ]
@@ -3543,7 +3543,7 @@ dependencies = [
 
 [[package]]
 name = "sound-audio"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hound",
  "pitch-shift",
@@ -3558,14 +3558,14 @@ dependencies = [
 
 [[package]]
 name = "sound-dsp"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "realfft",
 ]
 
 [[package]]
 name = "sound-routing"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -3578,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "soundstudio"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "dirs 6.0.0",
  "serde",

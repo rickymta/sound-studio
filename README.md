@@ -18,7 +18,7 @@ Cần Windows 10 hoặc 11, bản 64-bit.
 3. Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Bấm **More info → Run anyway** nếu bạn tải từ đúng trang trên. Muốn chắc hơn, so mã SHA-256 với `SHA256SUMS.txt` đi kèm bản phát hành:
 
    ```powershell
-   Get-FileHash .\SoundStudio_0.0.1_windows-x64-setup.exe
+   Get-FileHash .\SoundStudio_0.0.2_windows-x64-setup.exe
    ```
 
 4. Nếu đang dùng **FxSound**, hãy thoát hẳn và tắt mục tự mở cùng Windows của nó. Hai app sẽ giành nhau loa mặc định.
@@ -30,7 +30,7 @@ Cần Windows 10 hoặc 11, bản 64-bit.
 3. Mở nhạc ở app bất kỳ.
 4. Muốn hát, bấm **Hát** rồi chọn **Micro**.
 
-Khi bật tiếng, app chuyển loa mặc định của Windows sang **CABLE Input**. Khi tắt tiếng hoặc thoát, app trả lại loa cũ.
+Khi bật tiếng, app chuyển loa mặc định của Windows sang **SoundStudio (VB-Audio Virtual Cable)**. Đây chính là CABLE Input của VB-CABLE, được app đặt lại tên cho dễ nhận ra. Gỡ app thì tên cũ trở lại, còn tên do bạn tự đặt thì app không đụng tới. Khi tắt tiếng hoặc thoát, app trả lại loa cũ.
 
 ## Âm lượng
 
@@ -114,7 +114,7 @@ Mức thu không đổi theo âm lượng loa.
 ## Cách hoạt động
 
 ```text
-YouTube, Spotify, game…  →  CABLE Input  →  CABLE Output  →  hiệu ứng nhạc ─┐
+YouTube, Spotify, game…  →  SoundStudio (CABLE Input)  →  CABLE Output  →  hiệu ứng nhạc ─┐
                                                                             ├→  trộn  →  chặn đỉnh  →  loa bạn chọn
 Micro (chỉ khi Hát)      ────────────────────────────────→  hiệu ứng giọng ─┘
 ```
@@ -127,9 +127,9 @@ Cài đặt và mẫu nằm ở `%APPDATA%\SoundStudio`. App không có phần n
 
 **Không nghe thấy nhạc.** App phát nhạc có thể đang chọn riêng một loa. Mở Cài đặt Windows → Hệ thống → Âm thanh → Bộ trộn âm lượng, đặt app đó về "Mặc định".
 
-**App báo không tự chuyển được loa.** Bấm biểu tượng loa trên thanh tác vụ và chọn **CABLE Input**. Dùng xong nhớ chọn lại loa cũ.
+**App báo không tự chuyển được loa.** Bấm biểu tượng loa trên thanh tác vụ và chọn **SoundStudio (VB-Audio Virtual Cable)**. Dùng xong nhớ chọn lại loa cũ.
 
-**Thoát app rồi mà máy im tiếng.** Loa mặc định vẫn là CABLE Input. Mở lại SoundStudio rồi chọn **Thoát** ở khay, hoặc tự chọn loa trên thanh tác vụ.
+**Thoát app rồi mà máy im tiếng.** Loa mặc định vẫn là SoundStudio (VB-Audio Virtual Cable). Mở lại SoundStudio rồi chọn **Thoát** ở khay, hoặc tự chọn loa trên thanh tác vụ.
 
 **Báo một app khác đã giành lại loa.** Thường là FxSound hoặc phần mềm của tai nghe. Thoát app đó rồi bấm **Chuyển lại**.
 

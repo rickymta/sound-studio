@@ -3,17 +3,21 @@
 use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::FunctionDiscovery::{
-    PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
+    PKEY_Device_DeviceDesc, PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole,
     eMultimedia, eRender,
 };
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVAR_CHANGE_FLAGS, PROPVARIANT, PropVariantChangeType,
+};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, STGM_READ,
+    CoUninitialize, STGM_READ, STGM_READWRITE,
 };
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR};
 
 use crate::RouteError;
@@ -75,6 +79,11 @@ unsafe trait IPolicyConfig: IUnknown {
 }
 
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// What VB-Audio calls the playback end, and what it is called while this app is installed.
+/// Windows adds the driver's name in brackets, and that stays.
+const CABLE_NAME: &str = "CABLE Input";
+const APP_NAME: &str = "SoundStudio";
 
 /// How long Windows may take to report a new default speaker.
 const SWITCH_TIMEOUT: Duration = Duration::from_millis(500);
@@ -185,9 +194,50 @@ impl WindowsEndpoints {
 
     /// The speaker side of VB-CABLE, if it is installed and enabled.
     pub fn find_cable(&self) -> Option<String> {
-        // Newer versions add a second one, "CABLE In 16ch"; prefer the usual one.
-        Self::find(|n| is_cable_name(n) && n[0].starts_with("CABLE Input"))
+        // Newer versions add a second one, "CABLE In 16ch"; prefer the usual one, whatever
+        // it is called.
+        Self::find(|n| is_cable_name(n) && !n[0].contains("16ch"))
             .or_else(|| Self::find(is_cable_name))
+    }
+
+    /// Shows this app's name in Windows' list of speakers. A name the user chose stays.
+    pub fn name_cable(&self) -> Result<(), RouteError> {
+        self.rename_cable(CABLE_NAME, APP_NAME)
+    }
+
+    /// Undoes `name_cable`.
+    pub fn unname_cable(&self) -> Result<(), RouteError> {
+        self.rename_cable(APP_NAME, CABLE_NAME)
+    }
+
+    fn rename_cable(&self, from: &str, to: &str) -> Result<(), RouteError> {
+        let Some(id) = self.find_cable() else {
+            return Ok(());
+        };
+        with_devices(|devices| {
+            // SAFETY: plain COM calls on objects that are alive; the id outlives them and the
+            // values free themselves.
+            unsafe {
+                let device = devices.GetDevice(&HSTRING::from(&id))?;
+                let now = device
+                    .OpenPropertyStore(STGM_READ)?
+                    .GetValue(&PKEY_Device_DeviceDesc)?;
+                if now.to_string() != from {
+                    return Ok(());
+                }
+                let mut name = PROPVARIANT::default();
+                PropVariantChangeType(
+                    &mut name,
+                    &PROPVARIANT::from(to),
+                    PROPVAR_CHANGE_FLAGS(0),
+                    VT_LPWSTR,
+                )?;
+                let store = device.OpenPropertyStore(STGM_READWRITE)?;
+                store.SetValue(&PKEY_Device_DeviceDesc, &name)?;
+                store.Commit()
+            }
+        })?;
+        Ok(())
     }
 }
 
@@ -303,6 +353,27 @@ mod tests {
         let policy: windows::core::Result<IPolicyConfig> =
             unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) };
         policy.unwrap();
+    }
+
+    /// Leaves the cable with its original name.
+    #[test]
+    #[ignore = "renames a device for a moment"]
+    fn the_cable_takes_the_name_of_the_app_and_gives_it_back() {
+        let name = |id: &str| {
+            // SAFETY: plain COM call; the id outlives it.
+            with_devices(|devices| names(&unsafe { devices.GetDevice(&HSTRING::from(id)) }?))
+                .unwrap()[0]
+                .clone()
+        };
+        let id = WindowsEndpoints.find_cable().unwrap();
+        WindowsEndpoints.unname_cable().unwrap();
+        assert!(name(&id).starts_with("CABLE Input ("), "{}", name(&id));
+        WindowsEndpoints.name_cable().unwrap();
+        assert!(name(&id).starts_with("SoundStudio ("), "{}", name(&id));
+        assert_eq!(WindowsEndpoints.find_cable().unwrap(), id);
+        assert!(WindowsEndpoints.is_cable(&id));
+        WindowsEndpoints.unname_cable().unwrap();
+        assert!(name(&id).starts_with("CABLE Input ("), "{}", name(&id));
     }
 
     #[test]

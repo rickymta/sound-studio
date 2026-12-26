@@ -376,6 +376,11 @@ mod tests {
                 DeviceKind::CableInput,
             ),
             (
+                "SoundStudio (VB-Audio Virtual Cable)",
+                "",
+                DeviceKind::CableInput,
+            ),
+            (
                 "CABLE In 16ch (VB-Audio Virtual Cable)",
                 "ROOT",
                 DeviceKind::CableInput,

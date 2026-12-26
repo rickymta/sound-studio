@@ -1,7 +1,8 @@
 //! Gives the default speaker back when the app cannot.
 //!
 //! `sound-guard --pid <n>` waits for that process to end first;
-//! `sound-guard --restore` acts at once. It shows no window.
+//! `sound-guard --restore` acts at once. `sound-guard --unname-cable` is for the uninstaller:
+//! the cable gets its original name back. It shows no window.
 #![windows_subsystem = "windows"]
 
 use std::process::ExitCode;
@@ -15,6 +16,12 @@ const TRIES: u32 = 60;
 const PAUSE: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
+    if std::env::args().skip(1).eq(["--unname-cable"]) {
+        return match WindowsEndpoints.unname_cable() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let Some(command) = Command::parse(std::env::args().skip(1)) else {
         return ExitCode::from(2);
     };

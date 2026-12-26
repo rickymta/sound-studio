@@ -15,6 +15,7 @@ use serde::Serialize;
 use sound_audio::devices::{DeviceWatch, watch_devices};
 use sound_audio::engine::{Meters, play_test_sound};
 use sound_dsp::params::{ParamStore, by_key};
+use sound_routing::WindowsEndpoints;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -314,6 +315,8 @@ pub fn run() {
                 _sleep: sleep,
             });
             background::add_tray_icon(app.handle())?;
+            // Only a name: without it everything works the same.
+            thread::spawn(|| WindowsEndpoints.name_cable());
             // The user wants music as soon as the app is open, whichever mode was used last.
             shared.session().listen_when_ready(Instant::now());
             if !background::asked_for(std::env::args()) {

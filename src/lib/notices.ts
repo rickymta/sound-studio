@@ -41,7 +41,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   policyFailed: {
     tone: 'warn',
-    text: 'Chưa tự chuyển được loa của Windows. Hãy chọn CABLE Input làm loa mặc định; hát xong nhớ chọn lại loa cũ.',
+    text: 'Chưa tự chuyển được loa của Windows. Hãy chọn SoundStudio (hoặc CABLE Input) làm loa mặc định; hát xong nhớ chọn lại loa cũ.',
     action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
   },
   cableMissing: {

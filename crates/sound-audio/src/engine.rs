@@ -22,8 +22,13 @@ use crate::recorder::{RecordError, RecordResult, Recorder};
 use crate::stream::{ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_render};
 use crate::volume::{VolumeFollow, follow_volume, missing_when_exclusive};
 
-/// Music may wait longer than the voice: nobody notices, and it hides hiccups of other apps.
-const MUSIC_BUFFER_MS: u32 = 20;
+/// What waits on top of one period of each device. The clocks of two devices slide past each
+/// other, so without it the buffer runs dry whenever both are about to deliver. Music can
+/// afford more than the voice: nobody waits for it, and a picture 20 ms ahead goes unnoticed.
+const MUSIC_SPARE_MS: u32 = 20;
+/// Only for outputs with a long period, which are too slow for singing anyway. With short
+/// periods the voice gets by without.
+const VOICE_SPARE_MS: u32 = 5;
 const START_FADE_FRAMES: usize = SAMPLE_RATE as usize / 2;
 const SWITCH_FADE_FRAMES: usize = SAMPLE_RATE as usize / 10;
 /// Slightly longer than the fade itself, plus what still waits in the device.
@@ -110,16 +115,28 @@ fn target_fill(from: &Opened, to: &Opened) -> usize {
 }
 
 fn music_fill(from: &Opened, to: &Opened) -> usize {
-    target_fill(from, to).max((from.format.rate * MUSIC_BUFFER_MS / 1000) as usize)
+    target_fill(from, to) + (from.format.rate * MUSIC_SPARE_MS / 1000) as usize
+}
+
+fn voice_fill(from: &Opened, to: &Opened) -> usize {
+    let spare = if has_long_period(to) {
+        from.format.rate * VOICE_SPARE_MS / 1000
+    } else {
+        0
+    };
+    target_fill(from, to) + spare as usize
+}
+
+fn has_long_period(opened: &Opened) -> bool {
+    opened.period_frames as f32 * 1000.0 / opened.format.rate as f32 > SHARED_PERIOD_LIMIT_MS
 }
 
 fn is_slow(opened: &Opened) -> bool {
-    let period_ms = opened.period_frames as f32 * 1000.0 / opened.format.rate as f32;
-    opened.mode == OpenMode::SharedLowLatency && period_ms > SHARED_PERIOD_LIMIT_MS
+    opened.mode == OpenMode::SharedLowLatency && has_long_period(opened)
 }
 
 fn estimate_ms(mic: &Opened, output: &Opened) -> f32 {
-    let queued = target_fill(mic, output) as f32 * 1000.0 / mic.format.rate as f32;
+    let queued = voice_fill(mic, output) as f32 * 1000.0 / mic.format.rate as f32;
     let shared = match output.mode {
         OpenMode::SharedLowLatency => SHARED_EXTRA_MS,
         OpenMode::Exclusive => 0.0,
@@ -318,7 +335,7 @@ impl Engine {
             mic_target: self
                 .mic
                 .as_ref()
-                .map_or(1, |m| target_fill(m.stream.opened(), &opened)),
+                .map_or(1, |m| voice_fill(m.stream.opened(), &opened)),
             music_target: music_fill(self.music.opened(), &opened),
             gap_frames: gap as usize,
             fade_in_frames,
@@ -334,7 +351,7 @@ impl Engine {
         check_mic(device(&devices, id)?)?;
         let (mic, mut input) = open_mic(id, &mut self.reports)?;
         if let Some(output) = &self.output {
-            input.set_target(target_fill(mic.stream.opened(), output.stream.opened()));
+            input.set_target(voice_fill(mic.stream.opened(), output.stream.opened()));
         }
         self.mic = Some(mic);
         self.send(Command::Mic(Box::new(input)));
@@ -570,6 +587,69 @@ mod tests {
         let cable = opened(OpenMode::SharedLowLatency, 480, 10.0);
         let output = opened(OpenMode::SharedLowLatency, 480, 20.0);
         let queued = music_fill(&cable, &output) as f32 / 48.0;
-        assert!(cable.latency_ms + queued + output.latency_ms <= 60.0);
+        assert!(cable.latency_ms + queued + output.latency_ms <= 70.0);
+    }
+
+    /// How often a buffer of `target` frames runs dry in ten minutes, between a device that
+    /// records and one that plays, whose clocks differ and whose threads wake up late at times.
+    fn runs_dry(target: usize, from_period: u32, to_period: u32, late_ms: f64) -> usize {
+        use sound_dsp::drift::{DriftResampler, FrameSource, PullStatus};
+        struct Queue(usize);
+        impl FrameSource for Queue {
+            fn available(&self) -> usize {
+                self.0
+            }
+            fn pop(&mut self, frame: &mut [f32]) -> bool {
+                frame.fill(0.0);
+                let any = self.0 > 0;
+                self.0 = self.0.saturating_sub(1);
+                any
+            }
+        }
+        let mut seed = 1_u32;
+        let mut late = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // Mostly on time, now and then very late.
+            (f64::from(seed >> 8) / f64::from(1 << 24)).powi(8) * late_ms / 1000.0
+        };
+        let from_step = f64::from(from_period) / 48_000.0 * 1.0001;
+        let to_step = f64::from(to_period) / 48_000.0;
+        let (mut arrived, mut arrival) = (1_u32, from_step);
+        let mut resampler = DriftResampler::new(2, 1.0, target);
+        let mut queue = Queue(0);
+        let mut out = vec![0.0; to_period as usize * 2];
+        let mut dry = 0;
+        for k in 1..(600.0 / to_step) as u32 {
+            let now = f64::from(k) * to_step + late();
+            while arrival <= now {
+                queue.0 += from_period as usize;
+                arrived += 1;
+                arrival = f64::from(arrived) * from_step + late();
+            }
+            if resampler.pull(&mut queue, &mut out) == PullStatus::Underrun && k > 100 {
+                dry += 1;
+            }
+        }
+        dry
+    }
+
+    #[test]
+    fn music_does_not_run_dry_between_two_slow_devices() {
+        for to_period in [128, 144, 480] {
+            let cable = opened(OpenMode::SharedLowLatency, 480, 10.0);
+            let output = opened(OpenMode::SharedLowLatency, to_period, 20.0);
+            let dry = runs_dry(music_fill(&cable, &output), 480, to_period, 8.0);
+            assert_eq!(dry, 0, "with a period of {to_period} frames");
+        }
+    }
+
+    #[test]
+    fn voice_does_not_run_dry_on_a_slow_output() {
+        let mic = opened(OpenMode::Exclusive, 144, 3.0);
+        for to_period in [128, 144, 480] {
+            let output = opened(OpenMode::SharedLowLatency, to_period, 20.0);
+            let dry = runs_dry(voice_fill(&mic, &output), 144, to_period, 1.0);
+            assert_eq!(dry, 0, "with a period of {to_period} frames");
+        }
     }
 }

@@ -19,6 +19,10 @@
 - VB-CABLE không áp âm lượng Windows vào tiếng đi qua: ở 100 % và 50 % mức nhận được như nhau (0,1000). Từ v0.0.1 app không áp mức này nữa mà chuyển nó sang loa đang chọn, để chỉ có một âm lượng.
 - Khi app giữ riêng Razer hoặc loa màn hình, Windows không áp âm lượng của chính thiết bị đó (chỉ áp tắt tiếng). Engine đọc và tự áp mức này, để chuyển từ dùng chung sang giữ riêng không bị to lên đột ngột.
 
+## Bộ đệm nhạc bị cạn (2026-12-26)
+
+Với CABLE nhịp 10 ms và Razer dùng chung nhịp 10 ms, bộ đệm 20 ms vừa bằng hai nhịp nên không có dự phòng. Engine thật chạy 80 giây trên cổng Razer Game: cạn 214 lần; loa bo mạch chủ (nhịp 2,67 ms): 0 lần. Sau khi cộng thêm 20 ms cho nhạc, và 5 ms cho giọng khi loa có nhịp dài, chạy 90 giây: 0 lần ở cả hai loa. Đổi lại, nhạc trễ thêm 20 ms so với hình.
+
 ## Chưa làm
 
 - Nghe thử 10 phút mỗi thiết bị kèm nhạc (`pass --music`).
