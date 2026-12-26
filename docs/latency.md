@@ -23,6 +23,12 @@
 
 Với CABLE nhịp 10 ms và Razer dùng chung nhịp 10 ms, bộ đệm 20 ms vừa bằng hai nhịp nên không có dự phòng. Engine thật chạy 80 giây trên cổng Razer Game: cạn 214 lần; loa bo mạch chủ (nhịp 2,67 ms): 0 lần. Sau khi cộng thêm 20 ms cho nhạc, và 5 ms cho giọng khi loa có nhịp dài, chạy 90 giây: 0 lần ở cả hai loa. Đổi lại, nhạc trễ thêm 20 ms so với hình.
 
+## Loa bị ngắt từng nhịp (2026-12-26)
+
+Khi dùng chung loa, app chỉ xếp sẵn một nhịp. Trên cổng Razer Chat, lúc nghe nhạc thật, tiếng ra có khoảng 210 khoảng lặng dài đúng 10 ms trong 86 giây, dù nhạc hai bên khoảng lặng vẫn liền nhau. Chạy song song 85 giây, mỗi cách ba lượt: xếp một nhịp mất 208 – 211 nhịp, xếp hai nhịp mất 0. Cổng Razer Game gần như không bị (0 – 1), nên phải đo trên đúng cổng đang nghe.
+
+Nay luôn xếp hai nhịp. Các số đo dùng chung ở bảng trên có trước thay đổi này; loa nhịp 10 ms sẽ trễ thêm 10 ms, loa nhịp 2,67 ms thêm 0,3 ms.
+
 ## Chưa làm
 
 - Nghe thử 10 phút mỗi thiết bị kèm nhạc (`pass --music`).

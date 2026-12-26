@@ -391,9 +391,7 @@ fn start(
     let buffer_frames = client.get_buffer_size()?;
     let queue_frames = match mode {
         OpenMode::Exclusive => buffer_frames,
-        OpenMode::SharedLowLatency => {
-            shared_queue_frames(period_frames, buffer_frames, format.rate)
-        }
+        OpenMode::SharedLowLatency => shared_queue_frames(period_frames, buffer_frames),
     };
     let buffers = Buffers::new(&format, buffer_frames as usize);
     let event = client.set_get_eventhandle()?;
@@ -418,10 +416,11 @@ fn start(
     })
 }
 
-/// How much to keep waiting in a shared render device. Windows takes one period at a time; when
-/// that is very short a second one, up to 5 ms in all, covers a thread that wakes late.
-fn shared_queue_frames(period: u32, buffer: u32, rate: u32) -> u32 {
-    period.max((period * 2).min(rate / 200)).min(buffer)
+/// How much to keep waiting in a shared render device. Windows takes one period at a time, and
+/// a second one covers a thread that wakes late. With only one, every such moment is a period
+/// of silence, heard as crackling.
+fn shared_queue_frames(period: u32, buffer: u32) -> u32 {
+    (period * 2).min(buffer)
 }
 
 /// Recording waits for one period to fill. Playing waits for the queue and then for the period
@@ -689,13 +688,10 @@ mod tests {
     }
 
     #[test]
-    fn shared_queue_is_short_but_never_below_a_period() {
-        // Two short periods, limited to 5 ms.
-        assert_eq!(shared_queue_frames(128, 1056, 48_000), 240);
-        assert_eq!(shared_queue_frames(96, 1056, 48_000), 192);
-        // A long period is margin enough by itself.
-        assert_eq!(shared_queue_frames(480, 1056, 48_000), 480);
-        assert_eq!(shared_queue_frames(480, 300, 48_000), 300);
+    fn shared_queue_always_has_a_period_to_spare() {
+        assert_eq!(shared_queue_frames(128, 1056), 256);
+        assert_eq!(shared_queue_frames(480, 1056), 960);
+        assert_eq!(shared_queue_frames(480, 300), 300);
     }
 
     #[test]
