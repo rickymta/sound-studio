@@ -196,7 +196,10 @@ impl WindowsEndpoints {
     pub fn find_cable(&self) -> Option<String> {
         // Newer versions add a second one, "CABLE In 16ch"; prefer the usual one, whatever
         // it is called.
-        Self::find(|n| is_cable_name(n) && !n[0].contains("16ch"))
+        // Another cable of its maker may be there for something else: the engine skips it, too.
+        let usual = |n: &[String; 2]| n[1].to_lowercase().contains("vb-audio virtual cable");
+        Self::find(|n| usual(n) && !n[0].contains("16ch"))
+            .or_else(|| Self::find(|n| is_cable_name(n) && !n[0].contains("16ch")))
             .or_else(|| Self::find(is_cable_name))
     }
 

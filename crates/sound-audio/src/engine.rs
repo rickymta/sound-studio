@@ -89,13 +89,17 @@ pub struct Cable {
     pub output_id: String,
 }
 
-/// VB-CABLE's usual pair. Newer versions add a playback end with 16 channels, which is not it.
+/// VB-CABLE's usual pair. Newer versions add a playback end with 16 channels, which is not it, and
+/// other cables of its maker may be there for something else, such as the microphone of DeckStudio.
 pub fn find_cable(devices: &[DeviceInfo]) -> Option<Cable> {
     let find = |kind| {
         devices
             .iter()
             .filter(|d| d.kind == kind)
-            .min_by_key(|d| d.name.contains("16ch"))
+            .min_by_key(|d| {
+                let usual = d.name.to_lowercase().contains("vb-audio virtual cable");
+                (!usual, d.name.contains("16ch"))
+            })
             .map(|d| d.id.clone())
     };
     Some(Cable {
@@ -673,6 +677,37 @@ mod tests {
         ];
         assert_eq!(find_cable(&devices).unwrap().input_id, "CABLE Input");
         assert_eq!(find_cable(&devices[..2]), None);
+    }
+
+    #[test]
+    fn a_second_cable_is_left_alone() {
+        let devices = [
+            info(
+                "CABLE-A Input (VB-Audio Cable A)",
+                Direction::Render,
+                DeviceKind::CableInput,
+            ),
+            info(
+                "DeckStudio Microphone (VB-Audio Cable A)",
+                Direction::Capture,
+                DeviceKind::CableOutput,
+            ),
+            info(
+                "SoundStudio (VB-Audio Virtual Cable)",
+                Direction::Render,
+                DeviceKind::CableInput,
+            ),
+            info(
+                "CABLE Output (VB-Audio Virtual Cable)",
+                Direction::Capture,
+                DeviceKind::CableOutput,
+            ),
+        ];
+        let usual = find_cable(&devices).unwrap();
+        assert_eq!(usual.input_id, "SoundStudio (VB-Audio Virtual Cable)");
+        assert_eq!(usual.output_id, "CABLE Output (VB-Audio Virtual Cable)");
+        // Better than none.
+        assert!(find_cable(&devices[..2]).is_some());
     }
 
     #[test]
