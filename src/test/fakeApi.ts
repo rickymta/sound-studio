@@ -14,7 +14,7 @@ export const devices: Device[] = [
   device({ id: 'fifine', name: 'Microphone (fifine Microphone)', direction: 'capture' }),
   device({
     id: 'cable-out',
-    name: 'SoundStudio (không phải micro) (VB-Audio Virtual Cable)',
+    name: 'SoundStudio Output (VB-Audio Virtual Cable)',
     direction: 'capture',
     kind: 'cableOutput',
   }),
@@ -125,6 +125,7 @@ export const fakeApi = {
   renamePreset: ok(),
   deletePreset: ok(),
   openLink: ok(),
+  installCable: ok(),
   recordStart: ok(),
   recordStop: vi.fn(async () => ({ folder: 'x', seconds: 1, dropped: 0 })),
   onState: (l: (s: AppState) => void) => {

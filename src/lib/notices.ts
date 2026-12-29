@@ -46,8 +46,21 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   cableMissing: {
     tone: 'warn',
-    text: 'Máy chưa có VB-CABLE, phần mềm của VB-Audio (www.vb-cable.com) giúp đưa nhạc vào đây. Bấm Cài VB-CABLE, chọn Install Driver, rồi khởi động lại máy. VB-CABLE là donationware: dùng miễn phí, thấy hữu ích thì ủng hộ tác giả.',
-    action: { label: 'Cài VB-CABLE', run: (api) => api.openLink('cable') },
+    text: 'Máy chưa có VB-CABLE, phần mềm của VB-Audio (www.vb-cable.com) giúp đưa nhạc vào đây. Bấm Cài VB-CABLE, chọn Yes khi Windows hỏi quyền, rồi khởi động lại máy. VB-CABLE là donationware: dùng miễn phí, thấy hữu ích thì ủng hộ tác giả. Cài VB-CABLE nghĩa là bạn đồng ý với giấy phép của VB-Audio, xem vb-cable\\readme.txt trong thư mục của SoundStudio.',
+    action: { label: 'Cài VB-CABLE', run: (api) => api.installCable() },
+  },
+  cableInstalling: {
+    tone: 'info',
+    text: 'Đang cài VB-CABLE. Hãy chọn Yes khi Windows hỏi quyền, rồi đợi một chút.',
+  },
+  cableOff: {
+    tone: 'warn',
+    text: 'VB-CABLE đã được cài nhưng đang bị tắt. Mở cài đặt âm thanh của Windows, vào Tất cả thiết bị âm thanh, rồi cho phép lại cả hai đầu SoundStudio hoặc CABLE.',
+    action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
+  },
+  cableRestart: {
+    tone: 'warn',
+    text: 'Đã cài xong VB-CABLE. Hãy khởi động lại máy trước khi dùng.',
   },
   diskFull: {
     tone: 'warn',

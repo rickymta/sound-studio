@@ -31,9 +31,9 @@ It is a linked clone of the snapshot `clean` of the machine that `drivers/microp
 `vm/in-vm.ps1` there runs things in it. The machine already trusts the certificate `test.pfx`.
 
 ```powershell
-$vmx = 'D:\DeckStudio-VM\soundstudio-speaker\soundstudio-speaker.vmx'
-vmrun -T ws clone D:\DeckStudio-VM\dsmic-test\dsmic-test.vmx $vmx linked -snapshot=clean -cloneName=soundstudio-speaker
-drivers\speaker\build.ps1 -Pfx D:\DeckStudio-VM\test.pfx -PfxPassword (gc D:\DeckStudio-VM\password.txt)
+$vmx = '<machines>\soundstudio-speaker\soundstudio-speaker.vmx'
+vmrun -T ws clone <machines>\<original>\<original>.vmx $vmx linked -snapshot=clean -cloneName=soundstudio-speaker
+drivers\speaker\build.ps1 -Pfx <machines>\test.pfx -PfxPassword <its password>
 in-vm.ps1 -Machine soundstudio-speaker -Files <the three files of out\package, probe.exe, devcon.exe of the kit> -Run '...'
 ```
 

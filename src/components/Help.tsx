@@ -6,7 +6,7 @@ const TIPS = [
   ['Cần im ngay', 'Bấm phím tắt tiếng trên bàn phím: cả giọng lẫn nhạc đều im.'],
   [
     'Đang gọi Zoom hay app tương tự',
-    'Nếu app đó dùng SoundStudio (không phải micro) làm micro, người bên kia sẽ nghe thấy nhạc.',
+    'Nếu app đó dùng SoundStudio Output làm micro, người bên kia sẽ nghe thấy nhạc.',
   ],
   [
     'Đóng cửa sổ',

@@ -30,7 +30,7 @@ const DEVICES: Device[] = [
   device('fifine', 'Microphone (fifine Microphone)', 'capture', 'normal', 10, 3),
   device(
     'cable-out',
-    'SoundStudio (không phải micro) (VB-Audio Virtual Cable)',
+    'SoundStudio Output (VB-Audio Virtual Cable)',
     'capture',
     'cableOutput',
     10,
@@ -370,8 +370,10 @@ export function createDemo(): Api {
       });
     },
     async openLink(target) {
-      if (target === 'cable') window.open('https://vb-audio.com/Cable/', '_blank', 'noopener');
-      else console.info(`demo: open ${target}`);
+      console.info(`demo: open ${target}`);
+    },
+    async installCable() {
+      window.open('https://vb-audio.com/Cable/', '_blank', 'noopener');
     },
     async recordStart() {
       await wait();

@@ -62,7 +62,9 @@ Khi bật tiếng, app chuyển loa mặc định của Windows sang **SoundStud
 | Danh sách của Windows | Tên của VB-CABLE | Tên bạn thấy |
 | --- | --- | --- |
 | Loa (đầu ra) | CABLE Input | **SoundStudio** (VB-Audio Virtual Cable) |
-| Micro (đầu vào) | CABLE Output | **SoundStudio (không phải micro)** (VB-Audio Virtual Cable) |
+| Micro (đầu vào) | CABLE Output | **SoundStudio Output** (VB-Audio Virtual Cable) |
+
+**SoundStudio Output** không phải micro thật: khi SoundStudio đang bật, người nghe qua nó sẽ nghe thấy nhạc. Chỉ chọn nó làm micro khi DeckStudio bảo vậy.
 
 Gỡ app thì tên cũ trở lại, còn tên do bạn tự đặt thì app không đụng tới. Khi tắt tiếng hoặc thoát, app trả lại loa cũ.
 
@@ -192,7 +194,7 @@ Cài đặt và mẫu nằm ở `%APPDATA%\SoundStudio`. App không có phần n
 
 **App khác bỗng không ra tiếng khi đang hát.** App đang giữ riêng loa nên chỉ tiếng đi qua SoundStudio mới nghe được. Bật **Luôn dùng chung loa** nếu cần cả hai.
 
-**Đang gọi Zoom mà người bên kia nghe thấy nhạc.** App gọi đang dùng **SoundStudio (không phải micro)** làm micro. Hãy chọn micro thật.
+**Đang gọi Zoom mà người bên kia nghe thấy nhạc.** App gọi đang dùng **SoundStudio Output** làm micro. Hãy chọn micro thật.
 
 ## Giới hạn đã biết
 

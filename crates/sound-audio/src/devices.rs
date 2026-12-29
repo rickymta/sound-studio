@@ -440,11 +440,7 @@ mod tests {
         let kind = classify("Microphone (VB-Audio Virtual Cable)", "ROOT");
         assert_eq!(kind_for(kind, Direction::Capture), DeviceKind::CableOutput);
         assert_eq!(kind_for(kind, Direction::Render), DeviceKind::CableInput);
-        // The name this app gives the recording end does not say "output".
-        let kind = classify(
-            "SoundStudio (không phải micro) (VB-Audio Virtual Cable)",
-            "ROOT",
-        );
+        let kind = classify("SoundStudio Output (VB-Audio Virtual Cable)", "ROOT");
         assert_eq!(kind_for(kind, Direction::Capture), DeviceKind::CableOutput);
         assert_eq!(
             kind_for(DeviceKind::Normal, Direction::Capture),

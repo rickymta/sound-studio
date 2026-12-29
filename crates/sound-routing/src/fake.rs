@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
 use crate::{Endpoints, RouteError, RouteRole};
 
 pub const CABLE: &str = "cable";
+/// The second playback end of the usual cable, and a cable that belongs to somebody else.
+pub const CABLE_16: &str = "cable-16";
+pub const CABLE_A: &str = "cable-a";
 /// This app's own speaker, and the id it gets when its driver is replaced.
 pub const OWN: &str = "own-1";
 pub const OWN_REPLACED: &str = "own-2";
@@ -37,6 +40,8 @@ impl Fake {
             "picked",
             "other",
             CABLE,
+            CABLE_16,
+            CABLE_A,
             OWN,
             OWN_REPLACED,
         ];
@@ -119,7 +124,10 @@ impl Endpoints for Fake {
         self.0.lock().unwrap().first_real.clone()
     }
     fn is_cable(&self, id: &str) -> bool {
-        id == CABLE || self.is_own_speaker(id)
+        id == CABLE_A || self.is_usual_cable(id)
+    }
+    fn is_usual_cable(&self, id: &str) -> bool {
+        [CABLE, CABLE_16].contains(&id) || self.is_own_speaker(id)
     }
     fn is_own_speaker(&self, id: &str) -> bool {
         [OWN, OWN_REPLACED].contains(&id)

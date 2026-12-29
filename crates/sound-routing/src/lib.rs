@@ -1,5 +1,6 @@
 //! Switches the default speaker to the virtual cable and always gives it back.
 
+mod cable_setup;
 #[cfg(test)]
 mod fake;
 pub mod guard;
@@ -8,6 +9,7 @@ pub mod router;
 pub mod runonce;
 pub mod state;
 
+pub use cable_setup::{CableError, install_cable, is_cable_bundled};
 pub use policy::{Endpoints, OWN_SPEAKER, RouteRole, WindowsEndpoints};
 pub use router::{Restored, Router};
 pub use runonce::{arm_runonce, disarm_runonce};

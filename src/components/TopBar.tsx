@@ -115,7 +115,7 @@ function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
       <button
         type="button"
         className="text-ink underline"
-        onClick={() => void run((api) => api.openLink('cable'))}
+        onClick={() => void run((api) => api.installCable())}
       >
         cài VB-CABLE
       </button>{' '}
@@ -133,7 +133,11 @@ function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
           : 'Đang bật'
         : `Trễ ước tính ${Math.round(latencyMs)} ms`
       : !cableInstalled
-        ? installCable
+        ? app.notices.includes('cableInstalling')
+          ? 'Đang cài VB-CABLE…'
+          : app.notices.includes('cableOff')
+            ? 'VB-CABLE đang bị tắt'
+            : installCable
         : !ready
           ? listening
             ? 'Hãy chọn loa'

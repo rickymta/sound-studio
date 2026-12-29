@@ -558,6 +558,36 @@ fn there_is_only_one_volume() {
 }
 
 #[test]
+fn installing_the_cable_is_shown_and_runs_once() {
+    let without_cable: Vec<_> = devices()
+        .into_iter()
+        .filter(|d| !d.id.starts_with("cable"))
+        .collect();
+    let mut rig = rig_with(without_cable, tempfile::tempdir().unwrap());
+    let shown = |rig: &Rig| {
+        [
+            Notice::CableMissing,
+            Notice::CableInstalling,
+            Notice::CableRestart,
+            Notice::CableOff,
+        ]
+        .map(|n| rig.has(n))
+    };
+    assert_eq!(shown(&rig), [true, false, false, false]);
+    rig.session.cable_setup_starts().unwrap();
+    assert_eq!(shown(&rig), [false, true, false, false]);
+    assert!(rig.session.cable_setup_starts().is_err());
+    rig.session.cable_setup_ended(CableSetup::Idle);
+    assert_eq!(shown(&rig), [true, false, false, false]);
+    rig.session.cable_setup_starts().unwrap();
+    rig.session.cable_setup_ended(CableSetup::TurnedOff);
+    assert_eq!(shown(&rig), [false, false, false, true]);
+    rig.session.cable_setup_starts().unwrap();
+    rig.session.cable_setup_ended(CableSetup::Done);
+    assert!(rig.has(Notice::CableRestart) && !rig.has(Notice::CableInstalling));
+}
+
+#[test]
 fn a_cable_beside_the_own_speaker_is_not_needed() {
     let own = device("own", Direction::Render, DeviceKind::OwnSpeaker);
     let without_cable = devices()

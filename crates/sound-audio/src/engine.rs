@@ -740,14 +740,14 @@ mod tests {
                 DeviceKind::CableInput,
             ),
             info(
-                "SoundStudio (không phải micro) (VB-Audio Virtual Cable)",
+                "SoundStudio Output (VB-Audio Virtual Cable)",
                 Direction::Capture,
                 DeviceKind::CableOutput,
             ),
         ];
         let usual = find_source(&devices).unwrap();
         assert_eq!(usual.speaker_id, "SoundStudio (VB-Audio Virtual Cable)");
-        let end = "SoundStudio (không phải micro) (VB-Audio Virtual Cable)".to_owned();
+        let end = "SoundStudio Output (VB-Audio Virtual Cable)".to_owned();
         assert_eq!(usual.capture, MusicCapture::Device(end));
         // Better than none.
         assert!(find_source(&devices[..2]).is_some());

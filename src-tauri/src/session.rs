@@ -88,6 +88,12 @@ pub trait Routing: Send {
 #[serde(rename_all = "camelCase")]
 pub enum Notice {
     CableMissing,
+    /// Its setup runs, or waits for the user to allow it.
+    CableInstalling,
+    /// It was installed from here; VB-Audio asks for a restart.
+    CableRestart,
+    /// It is installed, but the user turned it off in Windows.
+    CableOff,
     /// Two sources of music; the own speaker is used.
     CableUnneeded,
     DefaultTaken,
@@ -213,6 +219,17 @@ const PHONE_NAME: &str = "Điện thoại (DeckStudio)";
 /// 10 dB more than the microphone gives: someone who calls sits farther away than a singer.
 const AMBIENT_LEVEL: f32 = 60.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CableSetup {
+    /// Not started, or it failed.
+    #[default]
+    Idle,
+    Running,
+    Done,
+    /// There is nothing to install.
+    TurnedOff,
+}
+
 pub struct Session {
     audio: Box<dyn Audio>,
     routing: Box<dyn Routing>,
@@ -236,6 +253,7 @@ pub struct Session {
     ambient_on: bool,
     hotkey: bool,
     trouble: Trouble,
+    cable_setup: CableSetup,
     recording: Recording,
     /// The speaker could not be given back; tried again until it works.
     restore_pending: bool,
@@ -283,6 +301,7 @@ impl Session {
             ambient_on: false,
             hotkey: false,
             trouble: Trouble::default(),
+            cable_setup: CableSetup::Idle,
             recording: Recording::default(),
             restore_pending,
             music_heard: None,
@@ -361,6 +380,7 @@ impl Session {
     }
 
     fn notices(&self, status: Option<EngineStatus>, live: &[String]) -> Vec<Notice> {
+        let no_source = find_source(&self.devices).is_none() && !self.devices.is_empty();
         let running = self.sound.is_some();
         // Delay, a quiet voice and a computer without sound matter only to a singer.
         let singing = self.settings.mode == Mode::Sing;
@@ -387,8 +407,17 @@ impl Session {
             ),
             (
                 Notice::CableMissing,
-                find_source(&self.devices).is_none() && !self.devices.is_empty(),
+                no_source && self.cable_setup == CableSetup::Idle,
             ),
+            (
+                Notice::CableOff,
+                no_source && self.cable_setup == CableSetup::TurnedOff,
+            ),
+            (
+                Notice::CableInstalling,
+                self.cable_setup == CableSetup::Running,
+            ),
+            (Notice::CableRestart, self.cable_setup == CableSetup::Done),
             (
                 Notice::CableUnneeded,
                 has(DeviceKind::OwnSpeaker) && has(DeviceKind::CableOutput),
@@ -558,6 +587,20 @@ impl Session {
         } else if self.keys.is_none() || differ(self.level, self.routing.level(output)) {
             self.read_level();
         }
+    }
+
+    /// To be called before the setup of VB-CABLE starts, so that it is not started twice.
+    pub fn cable_setup_starts(&mut self) -> Reply {
+        if self.cable_setup == CableSetup::Running {
+            return Err("Đang cài VB-CABLE rồi. Hãy chọn Yes khi Windows hỏi quyền.".into());
+        }
+        self.cable_setup = CableSetup::Running;
+        Ok(())
+    }
+
+    pub fn cable_setup_ended(&mut self, result: CableSetup) {
+        self.cable_setup = result;
+        self.refresh_devices();
     }
 
     fn turn_on(&mut self) -> Reply {

@@ -83,7 +83,8 @@ impl<E: Endpoints> Router<E> {
                 let original = |r| {
                     self.endpoints
                         .default_render(r)
-                        .filter(|id| id != cable)
+                        // The end with 16 channels is as silent as the usual one.
+                        .filter(|id| id != cable && !self.endpoints.is_usual_cable(id))
                         .unwrap_or_else(|| fallback.clone())
                 };
                 let route = SavedRoute {
@@ -184,14 +185,14 @@ impl<E: Endpoints> Router<E> {
         )
     }
 
-    /// Whether both roles still play into the cable this app switched to, or into another one:
-    /// Windows gives a cable a new id when its driver is replaced.
+    /// Whether both roles still play into the cable this app switched to, also under the new id
+    /// that Windows gives it when its driver is replaced.
     pub fn is_ours(&self) -> bool {
         match state::load(&self.state_file) {
             Ok(Loaded::Valid(route)) => RouteRole::ALL.into_iter().all(|r| {
                 self.endpoints
                     .default_render(r)
-                    .is_some_and(|id| id == route.cable || self.endpoints.is_cable(&id))
+                    .is_some_and(|id| id == route.cable || self.endpoints.is_usual_cable(&id))
             }),
             _ => false,
         }
@@ -267,7 +268,7 @@ impl<E: Endpoints> Router<E> {
                 // Already back: an earlier restore or take was cut short.
                 Some(id) if id == *original && id != route.cable => {}
                 // The cable has another id if its driver was replaced meanwhile.
-                Some(id) if id == route.cable || self.endpoints.is_cable(&id) => {
+                Some(id) if id == route.cable || self.endpoints.is_usual_cable(&id) => {
                     let candidates = [Some(original.clone()), Some(route.fallback.clone())];
                     if let Err(error) = self.leave_cable(&id, role, candidates) {
                         failure = Some(error);

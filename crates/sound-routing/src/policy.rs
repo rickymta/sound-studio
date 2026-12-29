@@ -9,8 +9,8 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_UNPLUGGED, EDataFlow,
-    ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole, eMultimedia,
-    eRender,
+    ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications, eConsole,
+    eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVAR_CHANGE_FLAGS, PROPVARIANT, PropVariantChangeType,
@@ -49,6 +49,9 @@ pub trait Endpoints {
     /// Whether the device belongs to VB-CABLE or is this app's own speaker. Needed when the
     /// cable's id is unknown: the state file is corrupt, or a new driver changed the id.
     fn is_cable(&self, id: &str) -> bool;
+    /// Whether the device is an end of the usual VB-CABLE or this app's own speaker: what this app
+    /// switches to by itself. Other cables of the same maker belong to somebody else.
+    fn is_usual_cable(&self, id: &str) -> bool;
     /// Whether the device is this app's own speaker.
     fn is_own_speaker(&self, id: &str) -> bool;
 }
@@ -85,11 +88,11 @@ unsafe trait IPolicyConfig: IUnknown {
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 /// What VB-Audio calls each end of the cable, and what it is called while this app is installed.
-/// Windows adds the driver's name in brackets, and that stays. Older programs show only the first
-/// 31 characters of a device, so "not a microphone" must be within them.
+/// Windows adds the driver's name in brackets, and that stays. DeckStudio tells its users to choose
+/// the recording end by this name: it plays the phone into the cable while SoundStudio does not.
 const CABLE_ENDS: [(EDataFlow, &str, &str); 2] = [
     (eRender, "CABLE Input", "SoundStudio"),
-    (eCapture, "CABLE Output", "SoundStudio (không phải micro)"),
+    (eCapture, "CABLE Output", "SoundStudio Output"),
 ];
 
 /// The driver of this app's own speaker sets this property of the device to 1.
@@ -160,6 +163,13 @@ fn names(device: &IMMDevice) -> windows::core::Result<[String; 2]> {
     }
 }
 
+/// The name of the hardware or driver behind a device.
+fn driver_of(id: &str) -> windows::core::Result<String> {
+    // SAFETY: plain COM call; the id outlives it.
+    with_devices(|devices| names(&unsafe { devices.GetDevice(&HSTRING::from(id)) }?))
+        .map(|[_, driver]| driver)
+}
+
 fn is_cable_name(names: &[String; 2]) -> bool {
     // The driver's name stays when the user renames the device.
     names
@@ -210,6 +220,54 @@ fn is_fxsound_name(names: &[String; 2]) -> bool {
 
 fn is_real(names: &[String; 2], own: bool) -> bool {
     !own && !is_cable_name(names) && !is_fxsound_name(names)
+}
+
+/// The id of the default device of a role, if there is one.
+fn default_device(flow: EDataFlow, role: ERole) -> Option<String> {
+    // SAFETY: plain COM call on an object that is alive.
+    with_devices(|devices| unsafe { device_id(&devices.GetDefaultAudioEndpoint(flow, role)?) }).ok()
+}
+
+/// Whether Windows did it only shows afterwards. The id settles whether it is about playing or
+/// recording.
+fn make_default(id: &str, role: ERole) -> windows::core::Result<()> {
+    let _com = Com::enter();
+    // SAFETY: COM is initialised, the interface is declared as Windows lays it out, and the id is
+    // NUL-terminated and outlives the call.
+    unsafe {
+        let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
+        let id = HSTRING::from(id);
+        policy.set_default_endpoint(PCWSTR(id.as_ptr()), role).ok()
+    }
+}
+
+/// The default devices of every role, for playing and for recording. Windows likes to make a new
+/// device the default, and a cable is silent.
+pub(crate) struct Defaults(Vec<(EDataFlow, ERole, String)>);
+
+impl Defaults {
+    pub(crate) fn now() -> Self {
+        let mut found = Vec::new();
+        for flow in [eRender, eCapture] {
+            for role in [eConsole, eMultimedia, eCommunications] {
+                found.extend(default_device(flow, role).map(|id| (flow, role, id)));
+            }
+        }
+        Self(found)
+    }
+
+    /// Takes the usual cable out of every role it has got since. Anything else that is the default
+    /// meanwhile was chosen by the user.
+    pub(crate) fn put_back(&self) {
+        for (flow, role, id) in &self.0 {
+            let on_cable = default_device(*flow, *role)
+                .is_some_and(|now| now != *id && WindowsEndpoints.is_usual_cable(&now));
+            if on_cable {
+                // The cable works all the same, and the user can choose another speaker.
+                let _ = make_default(id, *role);
+            }
+        }
+    }
 }
 
 fn endpoint_volume(
@@ -263,6 +321,18 @@ impl WindowsEndpoints {
             Ok(())
         })?;
         Ok(found)
+    }
+
+    /// Whether the user turned off an end of the usual cable that this app needs.
+    pub fn is_cable_turned_off(&self) -> bool {
+        let mut off = false;
+        let read = Self::each_cable_end(|_, device| {
+            // SAFETY: plain COM call on an object that is alive.
+            let state = unsafe { device.GetState() }?;
+            off |= state == DEVICE_STATE_DISABLED && !has_16_channels(&names(device)?[0]);
+            Ok(())
+        });
+        read.is_ok() && off
     }
 
     pub fn has_own_speaker(&self) -> bool {
@@ -335,11 +405,7 @@ impl WindowsEndpoints {
 
 impl Endpoints for WindowsEndpoints {
     fn default_render(&self, r: RouteRole) -> Option<String> {
-        // SAFETY: plain COM call on an object that is alive.
-        with_devices(|devices| unsafe {
-            device_id(&devices.GetDefaultAudioEndpoint(eRender, r.native())?)
-        })
-        .ok()
+        default_device(eRender, r.native())
     }
 
     fn exists(&self, id: &str) -> bool {
@@ -349,19 +415,7 @@ impl Endpoints for WindowsEndpoints {
     }
 
     fn set_default(&self, id: &str, r: RouteRole) -> Result<(), RouteError> {
-        {
-            let _com = Com::enter();
-            // SAFETY: COM is initialised, the interface is declared as Windows lays it
-            // out, and the id is NUL-terminated and outlives the call.
-            unsafe {
-                let policy: IPolicyConfig =
-                    CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
-                let id = HSTRING::from(id);
-                policy
-                    .set_default_endpoint(PCWSTR(id.as_ptr()), r.native())
-                    .ok()?;
-            }
-        }
+        make_default(id, r.native())?;
         // The interface is undocumented: believe the result, not the return value.
         let deadline = Instant::now() + SWITCH_TIMEOUT;
         while self.default_render(r).as_deref() != Some(id) {
@@ -409,6 +463,10 @@ impl Endpoints for WindowsEndpoints {
         with_devices(|devices| names(&unsafe { devices.GetDevice(&HSTRING::from(id)) }?))
             .is_ok_and(|n| is_cable_name(&n))
             || self.is_own_speaker(id)
+    }
+
+    fn is_usual_cable(&self, id: &str) -> bool {
+        driver_of(id).is_ok_and(|driver| is_usual_cable(&driver)) || self.is_own_speaker(id)
     }
 
     fn is_own_speaker(&self, id: &str) -> bool {
