@@ -18,7 +18,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_DriverInfPath, DEVPROPTYPE};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, ERROR_NOT_FOUND, HANDLE, HWND, PROPERTYKEY, WAIT_OBJECT_0,
+    CloseHandle, ERROR_CANCELLED, ERROR_NOT_FOUND, HANDLE, HWND, WAIT_OBJECT_0,
 };
 use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, ERole, IMMDevice,
@@ -39,6 +39,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR, interface, w};
 
+use sound_routing::OWN_SPEAKER;
+
 use crate::setup::{Computer, from_exit_code};
 
 /// What the administrator part is started with.
@@ -50,11 +52,6 @@ const SYS: &str = "soundstudio-speaker.sys";
 /// Every version of our package names it, and no other package does.
 const CATALOG: &str = "soundstudio-speaker.cat";
 const HARDWARE: &str = r"ROOT\SoundStudioSpeaker";
-/// The INF sets it to 1 on our speaker, which the user can rename.
-const OWN_SPEAKER: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0x6e3c0b5a_9d47_4c1e_8f62_2a7b51d0c983),
-    pid: 2,
-};
 const GUARD: &str = "sound-guard.exe";
 /// How long Windows gets to show the new speaker.
 const APPEARS: Duration = Duration::from_secs(10);

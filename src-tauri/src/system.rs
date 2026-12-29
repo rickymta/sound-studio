@@ -311,6 +311,16 @@ mod tests {
         assert!(running_programs().contains(&own));
     }
 
+    /// Sound and the default speaker must agree on which speaker is the own one.
+    #[test]
+    fn there_is_one_mark_for_the_own_speaker() {
+        let mark = sound_audio::devices::OWN_SPEAKER;
+        assert_eq!(mark, sound_routing::OWN_SPEAKER);
+        let inf = include_str!("../../drivers/speaker/soundstudio-speaker.inx");
+        let written = format!("\"{{{:?}}},{}\"", mark.fmtid, mark.pid);
+        assert!(inf.contains(&written), "{written}");
+    }
+
     #[test]
     fn a_guard_that_ends_at_once_does_not_count() {
         let mut routing = RealRouting::new();

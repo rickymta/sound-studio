@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sound_audio::devices::{DeviceWatch, watch_devices};
+use sound_audio::devices::{DeviceInfo, DeviceKind, DeviceWatch, list_devices, watch_devices};
 use sound_audio::engine::{Meters, play_test_sound};
 use sound_dsp::params::{ParamStore, by_key};
 use sound_routing::WindowsEndpoints;
@@ -366,8 +366,15 @@ pub fn run() {
             let works = app.global_shortcut().register(keys).is_ok();
             shared.session().set_hotkey(works);
             background::add_tray_icon(app.handle())?;
-            // Only a name: without it everything works the same.
-            thread::spawn(|| WindowsEndpoints.name_cable());
+            // Only a name: without it everything works the same. The own speaker already has it.
+            thread::spawn(|| {
+                let own = |d: &DeviceInfo| d.kind == DeviceKind::OwnSpeaker;
+                if list_devices().is_ok_and(|devices| devices.iter().any(own)) {
+                    WindowsEndpoints.unname_cable()
+                } else {
+                    WindowsEndpoints.name_cable()
+                }
+            });
             // The user wants music as soon as the app is open, whichever mode was used last.
             shared.session().listen_when_ready(Instant::now());
             if !background::asked_for(std::env::args()) {

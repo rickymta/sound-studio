@@ -3599,6 +3599,7 @@ dependencies = [
 name = "sound-driver"
 version = "0.0.3"
 dependencies = [
+ "sound-routing",
  "tempfile",
  "windows",
  "windows-core",
