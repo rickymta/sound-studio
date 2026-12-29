@@ -3596,6 +3596,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sound-driver"
+version = "0.0.3"
+dependencies = [
+ "tempfile",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "sound-dsp"
 version = "0.0.3"
 dependencies = [

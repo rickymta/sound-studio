@@ -4,6 +4,7 @@ members = [
     "crates/pitch-shift",
     "crates/sound-audio",
     "crates/sound-routing",
+    "crates/sound-driver",
     "src-tauri",
 ]
 resolver = "3"
