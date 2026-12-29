@@ -68,6 +68,8 @@ pub struct StreamHandle {
     opened: Opened,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    /// Another stream that has to run as long as this one.
+    _with: Option<Box<StreamHandle>>,
 }
 
 impl StreamHandle {
@@ -94,43 +96,91 @@ impl Drop for StreamHandle {
 pub fn open_capture(
     id: &str,
     prefer: OpenMode,
-    mut sink: Box<dyn CaptureSink>,
+    sink: Box<dyn CaptureSink>,
     on_error: ErrorCallback,
 ) -> Result<StreamHandle, AudioError> {
     spawn(
-        id,
         Direction::Capture,
-        prefer,
+        opener(id, Direction::Capture, prefer),
         on_error,
-        move |mut stream, stop| {
-            let format = stream.opened.format;
-            let port = stream.client.get_audiocaptureclient()?;
-            let shared = stream.opened.mode == OpenMode::SharedLowLatency;
-            let Buffers {
-                mut samples,
-                mut bytes,
-                ..
-            } = std::mem::take(&mut stream.buffers);
-            let event = &stream.event;
-            pump(
-                stop,
-                |ms| event.wait_for_event(ms).is_ok(),
-                || {
-                    loop {
-                        let (frames, _) = port.read_from_device(&mut bytes)?;
-                        if frames == 0 {
-                            return Ok(());
-                        }
-                        let used = frames as usize * format.frame_bytes();
-                        let count = decode_to_f32(&format, &bytes[..used], &mut samples);
-                        sink.on_frames(&samples[..count], &format);
-                        // An exclusive device hands over exactly one buffer per event.
-                        if !shared {
-                            return Ok(());
-                        }
-                    }
-                },
-            )
+        move |stream, stop| record(stream, stop, sink),
+    )
+}
+
+/// Starts recording what other programs play on the speaker `id`.
+pub fn open_loopback(
+    id: &str,
+    sink: Box<dyn CaptureSink>,
+    on_error: ErrorCallback,
+) -> Result<StreamHandle, AudioError> {
+    // Either stream can break, but only the first one is told.
+    let told = Arc::new(AtomicBool::new(false));
+    let on_error = Arc::new(on_error);
+    let once = || -> ErrorCallback {
+        let (told, on_error) = (Arc::clone(&told), Arc::clone(&on_error));
+        Box::new(move |e| {
+            if !told.swap(true, Ordering::Relaxed) {
+                on_error(e);
+            }
+        })
+    };
+    // Windows records nothing while nobody plays, and that would look like a device that is gone.
+    let silence = open_render(id, OpenMode::SharedLowLatency, Box::new(Silence), once())?;
+    let speaker = id.to_owned();
+    let mut stream = spawn(
+        Direction::Capture,
+        move || {
+            let device = DeviceEnumerator::new()?.get_device(&speaker)?;
+            // Recording from a speaker is what makes it a loopback. The interface for short
+            // periods cannot do it.
+            open_usual(&device, Direction::Capture)
+        },
+        once(),
+        move |stream, stop| record(stream, stop, sink),
+    )?;
+    stream._with = Some(Box::new(silence));
+    Ok(stream)
+}
+
+struct Silence;
+
+impl RenderSource for Silence {
+    fn fill(&mut self, stereo: &mut [f32]) {
+        stereo.fill(0.0);
+    }
+}
+
+fn record(
+    mut stream: Running,
+    stop: &AtomicBool,
+    mut sink: Box<dyn CaptureSink>,
+) -> Result<(), AudioError> {
+    let format = stream.opened.format;
+    let port = stream.client.get_audiocaptureclient()?;
+    let shared = stream.opened.mode == OpenMode::SharedLowLatency;
+    let Buffers {
+        mut samples,
+        mut bytes,
+        ..
+    } = std::mem::take(&mut stream.buffers);
+    let event = &stream.event;
+    pump(
+        stop,
+        |ms| event.wait_for_event(ms).is_ok(),
+        || {
+            loop {
+                let (frames, _) = port.read_from_device(&mut bytes)?;
+                if frames == 0 {
+                    return Ok(());
+                }
+                let used = frames as usize * format.frame_bytes();
+                let count = decode_to_f32(&format, &bytes[..used], &mut samples);
+                sink.on_frames(&samples[..count], &format);
+                // An exclusive device hands over exactly one buffer per event.
+                if !shared {
+                    return Ok(());
+                }
+            }
         },
     )
 }
@@ -143,9 +193,8 @@ pub fn open_render(
     on_error: ErrorCallback,
 ) -> Result<StreamHandle, AudioError> {
     spawn(
-        id,
         Direction::Render,
-        prefer,
+        opener(id, Direction::Render, prefer),
         on_error,
         move |mut stream, stop| {
             let port = stream.client.get_audiorenderclient()?;
@@ -173,13 +222,11 @@ pub fn open_render(
 
 /// Runs `work` on a new audio thread once the device is running there.
 fn spawn(
-    id: &str,
     direction: Direction,
-    prefer: OpenMode,
+    open: impl FnOnce() -> Result<Running, AudioError> + Send + 'static,
     on_error: ErrorCallback,
     work: impl FnOnce(Running, &AtomicBool) -> Result<(), AudioError> + Send + 'static,
 ) -> Result<StreamHandle, AudioError> {
-    let id = id.to_owned();
     let stop = Arc::new(AtomicBool::new(false));
     let should_stop = Arc::clone(&stop);
     let (report, reported) = mpsc::channel();
@@ -188,7 +235,7 @@ fn spawn(
         .spawn(move || {
             let _com = ComGuard::new();
             let _priority = ProAudio::new();
-            let result = match open(&id, direction, prefer) {
+            let result = match open() {
                 Ok(stream) => {
                     let _ = report.send(Ok(stream.opened));
                     work(stream, &should_stop)
@@ -210,6 +257,7 @@ fn spawn(
         opened,
         stop,
         worker: Some(worker),
+        _with: None,
     })
 }
 
@@ -270,6 +318,15 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.client.stop_stream();
     }
+}
+
+fn opener(
+    id: &str,
+    direction: Direction,
+    prefer: OpenMode,
+) -> impl FnOnce() -> Result<Running, AudioError> + Send + 'static {
+    let id = id.to_owned();
+    move || open(&id, direction, prefer)
 }
 
 fn open(id: &str, direction: Direction, prefer: OpenMode) -> Result<Running, AudioError> {
@@ -363,7 +420,14 @@ fn open_shared(device: &Device, direction: Direction) -> Result<Running, AudioEr
         }
     }
     // Devices without the low-latency interface still open the old way.
+    open_usual(device, direction)
+}
+
+/// Opens a shared stream with the period Windows uses by itself.
+fn open_usual(device: &Device, direction: Direction) -> Result<Running, AudioError> {
     let mut client = device.get_iaudioclient()?;
+    let wave = client.get_mixformat()?;
+    let format = StreamFormat::from_wave(&wave)?;
     let (usual_hns, _) = client.get_device_period()?;
     let mode = StreamMode::EventsShared {
         autoconvert: false,
