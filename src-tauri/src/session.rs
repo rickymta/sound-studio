@@ -11,8 +11,8 @@ use sound_audio::devices::{
     AudioError, DeviceInfo, DeviceKind, Direction, suggest_mic, suggest_output,
 };
 use sound_audio::engine::{
-    AmbientWish, EngineConfig, EngineEvent, EngineStatus, Meters, PHONE_ID, check_mic,
-    check_output, find_cable,
+    AmbientWish, EngineConfig, EngineEvent, EngineStatus, Meters, MusicSource, PHONE_ID, check_mic,
+    check_output, find_source,
 };
 use sound_audio::recorder::{RecordError, RecordResult};
 use sound_dsp::ambient::AMBIENT_SLOTS;
@@ -222,6 +222,8 @@ pub struct Session {
     devices: Vec<DeviceInfo>,
     recordings_dir: PathBuf,
     sound: Option<Box<dyn Sound>>,
+    /// Settled when sound is turned on. A better one that appears later has to wait.
+    source: Option<MusicSource>,
     /// The volume of the output. While sound is on the cable has the same, because that is
     /// where the volume keys go.
     level: Option<Level>,
@@ -271,6 +273,7 @@ impl Session {
             devices: Vec::new(),
             recordings_dir,
             sound: None,
+            source: None,
             level: None,
             keys: None,
             voice_on: false,
@@ -348,7 +351,7 @@ impl Session {
             latency_ms: status
                 .and_then(|s| s.latency_ms)
                 .map(|ms| (ms * 10.0).round() / 10.0),
-            cable_installed: find_cable(&self.devices).is_some(),
+            cable_installed: find_source(&self.devices).is_some(),
             notices: self.notices(status, &live),
             recording: self.recording.clone(),
         }
@@ -380,7 +383,7 @@ impl Session {
             ),
             (
                 Notice::CableMissing,
-                find_cable(&self.devices).is_none() && !self.devices.is_empty(),
+                find_source(&self.devices).is_none() && !self.devices.is_empty(),
             ),
             (Notice::DiskFull, t.disk_full),
             (Notice::RecordError, t.record_error),
@@ -514,35 +517,30 @@ impl Session {
         Ok(self.level.map_or(volume, Level::heard))
     }
 
-    /// Takes over what Windows has for the output, for the cable too while sound is on.
+    /// Takes over what Windows has for the output, for the source of the music too while sound is on.
     fn read_level(&mut self) {
         let output = self.settings.output_id.as_ref();
         self.level = output.and_then(|id| self.routing.level(id));
         self.keys = None;
         if let Some(level) = self.level
-            && self.sound.is_some()
-            && let Some(cable) = find_cable(&self.devices)
+            && let Some(source) = &self.source
         {
-            self.routing.set_level(&cable.input_id, level);
-            self.keys = self.routing.level(&cable.input_id);
+            self.routing.set_level(&source.speaker_id, level);
+            self.keys = self.routing.level(&source.speaker_id);
         }
     }
 
-    /// The volume keys move the cable, since it is the default speaker. What is heard is the
+    /// The volume keys move the source of the music, since it is the default speaker. What is heard is the
     /// output, so the two are kept the same and there is only one volume. Only a move away from
-    /// what the cable was last seen at counts as a key: it may start at 100 %, and that must never
+    /// what it was last seen at counts as a key: it may start at 100 %, and that must never
     /// reach the output.
     fn follow_keys(&mut self) {
-        let (Some(_), Some(output), Some(cable)) = (
-            &self.sound,
-            &self.settings.output_id,
-            find_cable(&self.devices),
-        ) else {
+        let (Some(output), Some(source)) = (&self.settings.output_id, &self.source) else {
             return;
         };
         let differ =
             |a: Option<Level>, b: Option<Level>| a.zip(b).is_some_and(|(a, b)| a.differs(b));
-        let keys = self.routing.level(&cable.input_id);
+        let keys = self.routing.level(&source.speaker_id);
         if differ(self.keys, keys) {
             if let Some(level) = keys {
                 self.routing.set_level(output, level);
@@ -559,7 +557,7 @@ impl Session {
             return Ok(());
         }
         self.refresh_devices();
-        let Some(cable) = find_cable(&self.devices) else {
+        let Some(source) = find_source(&self.devices) else {
             return Err("Máy chưa có VB-CABLE. Hãy cài trước khi bật tiếng.".into());
         };
         let singing = self.settings.mode == Mode::Sing;
@@ -573,6 +571,7 @@ impl Session {
         let config = EngineConfig {
             mic_id,
             output_id: output_id.clone(),
+            source: source.clone(),
             always_shared: self.plays_shared(),
         };
         let mut sound = self
@@ -582,7 +581,7 @@ impl Session {
 
         // Only now, so that a device that does not open leaves Windows as it was.
         self.trouble = Trouble::default();
-        match self.routing.take(&cable.input_id, &output_id) {
+        match self.routing.take(&source.speaker_id, &output_id) {
             Ok(()) => self.restore_pending = false,
             Err(TakeError::Refused) => self.trouble.policy_failed = true,
             Err(TakeError::NoGuard) => {
@@ -596,6 +595,7 @@ impl Session {
         }
         sound.play();
         self.sound = Some(sound);
+        self.source = Some(source);
         self.read_level();
         self.voice_on = singing;
         self.music_heard = None;
@@ -616,6 +616,7 @@ impl Session {
             sound.stop();
             self.give_back();
         }
+        self.source = None;
         self.voice_on = false;
         self.ambient_on = false;
         self.trouble = Trouble {
@@ -1210,6 +1211,9 @@ pub fn describe(error: &AudioError) -> String {
         }
         AudioError::Forbidden(DeviceKind::FxSound) => {
             "Không phát qua FxSound được. Hãy chọn thẳng loa hoặc tai nghe."
+        }
+        AudioError::Forbidden(DeviceKind::OwnSpeaker) => {
+            "Không chọn được loa SoundStudio, vì đó là đường nhạc đi vào ứng dụng."
         }
         AudioError::Forbidden(_) => "Không chọn được CABLE, vì đó là đường nhạc đi vào ứng dụng.",
         AudioError::Windows(detail) => return format!("Windows báo lỗi âm thanh: {detail}"),

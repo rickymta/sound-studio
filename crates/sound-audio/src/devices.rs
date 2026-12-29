@@ -7,14 +7,16 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use wasapi::{Device, DeviceEnumerator, DeviceEventCallbacks, WasapiError};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_EnumeratorName;
-use windows::Win32::Foundation::ERROR_NOT_FOUND;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED,
     AUDCLNT_E_UNSUPPORTED_FORMAT,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, STGM_READ,
 };
+use windows::core::GUID;
 
 /// Period Windows uses when a device does not tell its own.
 const USUAL_PERIOD_MS: f32 = 10.0;
@@ -22,6 +24,12 @@ const USUAL_PERIOD_MS: f32 = 10.0;
 pub(crate) const SHARED_PERIOD_LIMIT_MS: f32 = 5.0;
 /// Plugging one device in makes Windows send many notifications; they are reported together.
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
+
+/// The own driver marks its speaker with this, set to 1. People can rename a device, but not this.
+pub const OWN_SPEAKER: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x6e3c0b5a_9d47_4c1e_8f62_2a7b51d0c983),
+    pid: 2,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +39,8 @@ pub enum DeviceKind {
     CableInput,
     /// The recording end of VB-CABLE: where the music comes from.
     CableOutput,
+    /// The speaker of SoundStudio's own driver: other apps play into it, and it is recorded.
+    OwnSpeaker,
     FxSound,
     Bluetooth,
 }
@@ -162,7 +172,11 @@ fn describe(
 ) -> Result<DeviceInfo, AudioError> {
     let id = device.get_id()?;
     let name = device.get_friendlyname()?;
-    let kind = classify(&name, &enumerator_name(device).unwrap_or_default());
+    let kind = if is_own_speaker(device) {
+        DeviceKind::OwnSpeaker
+    } else {
+        classify(&name, &enumerator_name(device).unwrap_or_default())
+    };
     let (shared_min_ms, exclusive_min_ms) =
         shortest_periods(device).unwrap_or((USUAL_PERIOD_MS, USUAL_PERIOD_MS));
     Ok(DeviceInfo {
@@ -178,14 +192,21 @@ fn describe(
 
 /// The bus the device hangs on, such as `USB`, `HDAUDIO` or `BTHENUM`.
 fn enumerator_name(device: &Device) -> windows::core::Result<String> {
+    Ok(property(device, &PKEY_Device_EnumeratorName)?.to_string())
+}
+
+fn is_own_speaker(device: &Device) -> bool {
+    property(device, &OWN_SPEAKER).is_ok_and(|value| u32::try_from(&value) == Ok(1))
+}
+
+fn property(device: &Device, key: &PROPERTYKEY) -> windows::core::Result<PROPVARIANT> {
     // SAFETY: plain property reads on a live device; the returned value frees itself.
-    let value = unsafe {
+    unsafe {
         device
             .as_immdevice()
             .OpenPropertyStore(STGM_READ)?
-            .GetValue(&PKEY_Device_EnumeratorName)?
-    };
-    Ok(value.to_string())
+            .GetValue(key)
+    }
 }
 
 /// Shortest shared and exclusive periods, in milliseconds.

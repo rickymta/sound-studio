@@ -21,7 +21,9 @@ use crate::devices::{
 };
 use crate::phone::PhoneLink;
 use crate::recorder::{RecordError, RecordResult, Recorder};
-use crate::stream::{ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_render};
+use crate::stream::{
+    ErrorCallback, Opened, RenderSource, StreamHandle, open_capture, open_loopback, open_render,
+};
 use crate::volume::{VolumeFollow, follow_volume, missing_when_exclusive};
 
 /// What waits on top of one period of each device. The clocks of two devices slide past each
@@ -57,6 +59,7 @@ pub struct EngineConfig {
     /// `None` for listening without singing.
     pub mic_id: Option<String>,
     pub output_id: String,
+    pub source: MusicSource,
     pub always_shared: bool,
 }
 
@@ -82,16 +85,25 @@ pub struct EngineStatus {
     pub underruns: u64,
 }
 
-/// The two ends of VB-CABLE.
+/// Where the sound of other programs comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cable {
-    pub input_id: String,
-    pub output_id: String,
+pub struct MusicSource {
+    /// What other programs play into, and so the default speaker while sound is on.
+    pub speaker_id: String,
+    pub capture: MusicCapture,
 }
 
-/// VB-CABLE's usual pair. Newer versions add a playback end with 16 channels, which is not it, and
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MusicCapture {
+    /// The speaker itself is recorded.
+    Loopback,
+    /// The recording end of a cable.
+    Device(String),
+}
+
+/// SoundStudio's own speaker, or else VB-CABLE's usual pair. Newer versions add a playback end with 16 channels, which is not it, and
 /// other cables of its maker may be there for something else, such as the microphone of DeckStudio.
-pub fn find_cable(devices: &[DeviceInfo]) -> Option<Cable> {
+pub fn find_source(devices: &[DeviceInfo]) -> Option<MusicSource> {
     let find = |kind| {
         devices
             .iter()
@@ -102,13 +114,19 @@ pub fn find_cable(devices: &[DeviceInfo]) -> Option<Cable> {
             })
             .map(|d| d.id.clone())
     };
-    Some(Cable {
-        input_id: find(DeviceKind::CableInput)?,
-        output_id: find(DeviceKind::CableOutput)?,
+    if let Some(speaker_id) = find(DeviceKind::OwnSpeaker) {
+        return Some(MusicSource {
+            speaker_id,
+            capture: MusicCapture::Loopback,
+        });
+    }
+    Some(MusicSource {
+        speaker_id: find(DeviceKind::CableInput)?,
+        capture: MusicCapture::Device(find(DeviceKind::CableOutput)?),
     })
 }
 
-/// Playing into the cable would feed the app its own sound, and FxSound could do the same.
+/// Playing into the cable or the own speaker would feed the app its own sound, and FxSound could do the same.
 pub fn check_output(device: &DeviceInfo) -> Result<(), AudioError> {
     match (device.direction, device.kind) {
         (Direction::Render, DeviceKind::Normal | DeviceKind::Bluetooth) => Ok(()),
@@ -267,7 +285,6 @@ impl Engine {
         let output = device(&devices, &config.output_id)?;
         mic.map_or(Ok(()), check_mic)?;
         check_output(output)?;
-        let cable = find_cable(&devices).ok_or(AudioError::DeviceGone)?;
 
         let (sender, lost) = mpsc::channel();
         let mut reports = Reports { sender, next: 0 };
@@ -288,12 +305,13 @@ impl Engine {
         };
         let (producer, mut music_input) = input(2);
         let (music_id, music_lost) = reports.stream(EngineEvent::MusicLost);
-        let music = open_capture(
-            &cable.output_id,
-            OpenMode::SharedLowLatency,
-            Box::new(MusicSink::new(producer, params.clone())),
-            music_lost,
-        )?;
+        let sink = Box::new(MusicSink::new(producer, params.clone()));
+        let music = match &config.source.capture {
+            MusicCapture::Loopback => open_loopback(&config.source.speaker_id, sink, music_lost)?,
+            MusicCapture::Device(id) => {
+                open_capture(id, OpenMode::SharedLowLatency, sink, music_lost)?
+            }
+        };
         music_input.rate = music.opened().format.rate;
 
         let (core, commands, trash) = Core::new(params, shared.clone(), mic_input, music_input);
@@ -658,6 +676,7 @@ mod tests {
         let output = |kind| check_output(&info("x", Direction::Render, kind));
         assert_eq!(output(CableInput), Err(AudioError::Forbidden(CableInput)));
         assert_eq!(output(FxSound), Err(AudioError::Forbidden(FxSound)));
+        assert_eq!(output(OwnSpeaker), Err(AudioError::Forbidden(OwnSpeaker)));
         assert_eq!(output(Normal), Ok(()));
         assert_eq!(output(Bluetooth), Ok(()));
         let mic = |kind| check_mic(&info("x", Direction::Capture, kind));
@@ -675,8 +694,30 @@ mod tests {
             info("CABLE Input", Direction::Render, DeviceKind::CableInput),
             info("CABLE Output", Direction::Capture, DeviceKind::CableOutput),
         ];
-        assert_eq!(find_cable(&devices).unwrap().input_id, "CABLE Input");
-        assert_eq!(find_cable(&devices[..2]), None);
+        assert_eq!(
+            find_source(&devices),
+            Some(MusicSource {
+                speaker_id: "CABLE Input".to_owned(),
+                capture: MusicCapture::Device("CABLE Output".to_owned()),
+            })
+        );
+        assert_eq!(find_source(&devices[..2]), None);
+    }
+
+    #[test]
+    fn the_own_speaker_wins_over_the_cable() {
+        let devices = [
+            info("CABLE Input", Direction::Render, DeviceKind::CableInput),
+            info("CABLE Output", Direction::Capture, DeviceKind::CableOutput),
+            info("Loa của tôi", Direction::Render, DeviceKind::OwnSpeaker),
+        ];
+        let own = Some(MusicSource {
+            speaker_id: "Loa của tôi".to_owned(),
+            capture: MusicCapture::Loopback,
+        });
+        assert_eq!(find_source(&devices), own);
+        assert_eq!(find_source(&devices[2..]), own);
+        assert_eq!(find_source(&[]), None);
     }
 
     #[test]
@@ -703,11 +744,12 @@ mod tests {
                 DeviceKind::CableOutput,
             ),
         ];
-        let usual = find_cable(&devices).unwrap();
-        assert_eq!(usual.input_id, "SoundStudio (VB-Audio Virtual Cable)");
-        assert_eq!(usual.output_id, "CABLE Output (VB-Audio Virtual Cable)");
+        let usual = find_source(&devices).unwrap();
+        assert_eq!(usual.speaker_id, "SoundStudio (VB-Audio Virtual Cable)");
+        let end = "CABLE Output (VB-Audio Virtual Cable)".to_owned();
+        assert_eq!(usual.capture, MusicCapture::Device(end));
         // Better than none.
-        assert!(find_cable(&devices[..2]).is_some());
+        assert!(find_source(&devices[..2]).is_some());
     }
 
     #[test]
