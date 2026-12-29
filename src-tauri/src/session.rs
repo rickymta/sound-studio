@@ -88,6 +88,8 @@ pub trait Routing: Send {
 #[serde(rename_all = "camelCase")]
 pub enum Notice {
     CableMissing,
+    /// Two sources of music; the own speaker is used.
+    CableUnneeded,
     DefaultTaken,
     FxsoundRunning,
     DeckstudioMic,
@@ -174,6 +176,7 @@ pub struct AppState {
     pub always_shared: bool,
     pub ambient: Ambient,
     pub latency_ms: Option<f32>,
+    /// There is something to take the music from: the own speaker or VB-CABLE.
     pub cable_installed: bool,
     pub notices: Vec<Notice>,
     pub recording: Recording,
@@ -362,6 +365,7 @@ impl Session {
         // Delay, a quiet voice and a computer without sound matter only to a singer.
         let singing = self.settings.mode == Mode::Sing;
         let t = &self.trouble;
+        let has = |kind| self.devices.iter().any(|d| d.kind == kind);
         let bluetooth = [&self.settings.mic_id, &self.settings.output_id]
             .into_iter()
             .flatten()
@@ -384,6 +388,10 @@ impl Session {
             (
                 Notice::CableMissing,
                 find_source(&self.devices).is_none() && !self.devices.is_empty(),
+            ),
+            (
+                Notice::CableUnneeded,
+                has(DeviceKind::OwnSpeaker) && has(DeviceKind::CableOutput),
             ),
             (Notice::DiskFull, t.disk_full),
             (Notice::RecordError, t.record_error),

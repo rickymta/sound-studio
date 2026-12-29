@@ -557,6 +557,23 @@ fn there_is_only_one_volume() {
     assert_eq!(rig.volume("speakers"), 0.25);
 }
 
+#[test]
+fn a_cable_beside_the_own_speaker_is_not_needed() {
+    let own = device("own", Direction::Render, DeviceKind::OwnSpeaker);
+    let without_cable = devices()
+        .into_iter()
+        .filter(|d| !d.id.starts_with("cable"))
+        .chain([own.clone()])
+        .collect();
+    let both = devices().into_iter().chain([own]).collect();
+    for (devices, unneeded) in [(devices(), false), (without_cable, false), (both, true)] {
+        let rig = rig_with(devices, tempfile::tempdir().unwrap());
+        assert_eq!(rig.has(Notice::CableUnneeded), unneeded);
+        assert!(!rig.has(Notice::CableMissing));
+        assert!(rig.session.state().cable_installed);
+    }
+}
+
 /// Installing the own speaker while sound is on must not send the keys to the wrong device.
 #[test]
 fn the_source_of_the_music_stays_while_sound_is_on() {

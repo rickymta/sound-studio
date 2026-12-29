@@ -14,7 +14,7 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   },
   musicLost: {
     tone: 'danger',
-    text: 'Đường nhạc CABLE Output vừa ngắt nên tiếng đã tắt. Hãy kiểm tra nó trong cài đặt âm thanh, rồi bấm Bật tiếng.',
+    text: 'Đường nhạc (SoundStudio hoặc CABLE Output) vừa ngắt nên tiếng đã tắt. Hãy kiểm tra nó trong cài đặt âm thanh, rồi bấm Bật tiếng.',
     action: { label: 'Mở cài đặt âm thanh', run: (api) => api.openLink('sound-settings') },
   },
   guardLost: {
@@ -76,6 +76,10 @@ export const NOTICES: Record<Notice, NoticeInfo> = {
   sharedFallback: {
     tone: 'info',
     text: 'Micro hoặc loa đang dùng chung với app khác nên giọng trễ hơn bình thường. Hãy đóng các app đó, tắt “Luôn dùng chung loa”, rồi bật lại tiếng.',
+  },
+  cableUnneeded: {
+    tone: 'info',
+    text: 'SoundStudio đã có loa riêng nên không cần VB-CABLE nữa. Gỡ VB-CABLE để app gọi không chọn nhầm CABLE Output làm micro.',
   },
   bluetooth: {
     tone: 'info',

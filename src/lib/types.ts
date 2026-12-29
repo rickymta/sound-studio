@@ -49,7 +49,8 @@ export type ParamKey =
 /** Switches are 0 or 1. */
 export type Params = Record<ParamKey, number>;
 
-export type DeviceKind = 'normal' | 'cableInput' | 'cableOutput' | 'fxSound' | 'bluetooth';
+export type DeviceKind =
+  'normal' | 'cableInput' | 'cableOutput' | 'ownSpeaker' | 'fxSound' | 'bluetooth';
 export type Direction = 'capture' | 'render';
 
 export interface Device {
@@ -91,6 +92,7 @@ export interface RecordResult {
 
 export type Notice =
   | 'cableMissing'
+  | 'cableUnneeded'
   | 'defaultTaken'
   | 'fxsoundRunning'
   | 'musicLost'
@@ -166,6 +168,7 @@ export interface AppState {
   ambient: Ambient;
   /** Estimated microphone to speaker delay; null when not running. */
   latencyMs: number | null;
+  /** There is something to take the music from: the own speaker or VB-CABLE. */
   cableInstalled: boolean;
   notices: Notice[];
   recording: Recording;
