@@ -595,6 +595,7 @@ impl Session {
             return Err("Đang cài VB-CABLE rồi. Hãy chọn Yes khi Windows hỏi quyền.".into());
         }
         self.cable_setup = CableSetup::Running;
+        self.listen_until = None;
         Ok(())
     }
 
@@ -606,6 +607,9 @@ impl Session {
     fn turn_on(&mut self) -> Reply {
         if self.sound.is_some() {
             return Ok(());
+        }
+        if self.cable_setup == CableSetup::Running {
+            return Err("Đang cài VB-CABLE. Hãy đợi cài xong.".into());
         }
         self.refresh_devices();
         let Some(source) = find_source(&self.devices) else {

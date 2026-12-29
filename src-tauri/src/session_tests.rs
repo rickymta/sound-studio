@@ -587,6 +587,22 @@ fn installing_the_cable_is_shown_and_runs_once() {
     assert!(rig.has(Notice::CableRestart) && !rig.has(Notice::CableInstalling));
 }
 
+/// The setup gives the default speaker back at its end, so sound must not take it meanwhile.
+#[test]
+fn sound_stays_off_while_the_cable_is_installed() {
+    let mut rig = rig();
+    let now = Instant::now();
+    rig.session.listen_when_ready(now);
+    rig.session.cable_setup_starts().unwrap();
+    rig.session.tick(now + Duration::from_secs(1));
+    assert!(rig.session.start().is_err());
+    assert!(!rig.session.state().running);
+    rig.session.cable_setup_ended(CableSetup::Done);
+    rig.session.tick(now + Duration::from_secs(3));
+    assert!(!rig.session.state().running, "a restart comes first");
+    rig.session.start().unwrap();
+}
+
 #[test]
 fn a_cable_beside_the_own_speaker_is_not_needed() {
     let own = device("own", Direction::Render, DeviceKind::OwnSpeaker);
