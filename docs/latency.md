@@ -29,6 +29,19 @@ Khi dùng chung loa, app chỉ xếp sẵn một nhịp. Trên cổng Razer Chat
 
 Nay luôn xếp hai nhịp. Các số đo dùng chung ở bảng trên có trước thay đổi này; loa nhịp 10 ms sẽ trễ thêm 10 ms, loa nhịp 2,67 ms thêm 0,3 ms.
 
+## Thu loopback so với CABLE Output (2026-12-29)
+
+Chạy `latency-probe loopback` trên máy của người dùng, SoundStudio tắt tiếng. Một luồng phát vào CABLE Input, hai luồng thu cùng lúc: loopback của chính CABLE Input và CABLE Output. Trễ tính từ lúc app giao tiếng "tách" cho Windows tới lúc bên thu nhận được.
+
+| Cách thu | Trung vị | Ngắn nhất – dài nhất | Chỗ gãy trong 30 giây |
+|---|---|---|---|
+| CABLE Output | 72,5 ms | 68,2 – 82,0 | 0 |
+| Loopback của CABLE Input | 109,2 ms | 104,7 – 117,4 | 0 |
+
+- Loopback trên VB-CABLE trễ thêm 36,7 ms, quá mức 5 ms của kế hoạch. Vì vậy với VB-CABLE app vẫn thu từ CABLE Output.
+- Âm lượng 50 % hay tắt tiếng của CABLE Input không làm đổi mức thu ở cả hai cách. Im 3 giây rồi phát lại vẫn thu được.
+- Số này gồm cả trễ bên trong driver VB-CABLE, nên không nói gì về loa riêng của SoundStudio; loa đó phải đo riêng bằng cùng lệnh này.
+
 ## Chưa làm
 
 - Nghe thử 10 phút mỗi thiết bị kèm nhạc (`pass --music`).
