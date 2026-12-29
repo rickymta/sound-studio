@@ -803,8 +803,8 @@ fn breaks(signal: &[f32], rate: u32) -> usize {
     let apart = rate as usize / 50;
     let mut count = 0;
     let mut last = None;
-    for (i, x) in signal.array_windows::<3>().enumerate() {
-        let [a, b, c] = x.map(f64::from);
+    for (i, x) in signal.windows(3).enumerate() {
+        let [a, b, c] = [x[0], x[1], x[2]].map(f64::from);
         if (c - (next * b - a)).abs() > f64::from(TONE_LEVEL) / 50.0 {
             if last.is_none_or(|l| i - l > apart) {
                 count += 1;
