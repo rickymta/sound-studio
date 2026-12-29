@@ -2,13 +2,18 @@
 // the loopback of Windows. Every command ends with 0 only if what it checks holds.
 //
 //   probe list                                  the speakers and microphones; * marks the default
-//   probe loopback <seconds> [level %] [mute]   plays 1 kHz of amplitude 0.5 and then clicks, and records both
+//   probe loopback <seconds> [level %] [mute]   plays 997 Hz of amplitude 0.5 and then clicks, and records both
+//   probe loopback <seconds> real [short]       the same on the real speaker, to know what the test machine can do;
+//                                               short: with the shortest period it has, as SoundStudio plays
+//   probe mixed <seconds>                       two programs play at once, and both are recorded whole
 //   probe controls                              volume and mute of the driver, and that Windows hears of a change
 //   probe exclusive                             whether a program may have the speaker for itself
 //   probe buffers                               streams with buffers of every size, also huge ones
 //   probe cycle <times>                         opens and closes playback and recording
-//   probe through <seconds>                     plays 1 kHz into the default speaker, which must be ours, and
-//                                               records what SoundStudio makes of it on the real speaker
+//   probe through <seconds>                     plays 997 Hz into the default speaker, which must be ours, and
+//                                               records it before and after SoundStudio; only a break that
+//                                               was not there before, while the machine kept up, is a failure;
+//                                               on a machine that never keeps up there is no answer
 //   probe choose own | real                     makes that one the default speaker
 #define NOMINMAX
 #include <windows.h>
@@ -41,7 +46,8 @@ constexpr PROPERTYKEY kOwnSpeaker = {{0x6E3C0B5A, 0x9D47, 0x4C1E, {0x8F, 0x62, 0
 constexpr wchar_t kName[] = L"SoundStudio (Virtual Speaker)";
 constexpr ULONG kMaxBuffer = 48 * 4096;
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kHertz = 1000;
+// Not 1 kHz: a lost period of 10 ms would be exactly ten waves of that, and nobody would see it.
+constexpr double kHertz = 997;
 constexpr float kAmplitude = 0.5f;
 constexpr float kClick = 0.9f;
 
@@ -151,21 +157,29 @@ int List() {
 // --- Playing and recording ---
 
 struct Player {
-    // How often Windows had taken everything when the player came: with breaks, the machine was too slow, not the driver.
-    unsigned starved = 0;
+    // When Windows had taken everything before the player came: with breaks, the machine was too slow, not the driver.
+    std::vector<double> starved;
     double worst_pause = 0;
     std::vector<double> clicks;
 };
 
 // The tone for `seconds`, then silence with a click now and then, until `end`.
-void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevice* into) {
+void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevice* into, double hertz = kHertz,
+          float amplitude = kAmplitude, bool shortest = false) {
     Ok(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
     Hurry();
     IAudioClient* client = Open<IAudioClient>(into);
     WAVEFORMATEX* format = nullptr;
     Ok(client->GetMixFormat(&format), "format");
-    // Two periods wait, as in SoundStudio.
-    Ok(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, format, nullptr), "playback");
+    UINT32 usual = 0, unit = 0, least = 0, most = 0;
+    if (shortest) {
+        IAudioClient3* short_client = nullptr;
+        Ok(client->QueryInterface(IID_PPV_ARGS(&short_client)), "short periods");
+        Ok(short_client->GetSharedModeEnginePeriod(format, &usual, &unit, &least, &most), "periods");
+        Ok(short_client->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, least, format, nullptr), "short period");
+        short_client->Release();
+        std::printf("a period of %u frames\n", least);
+    } else Ok(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, format, nullptr), "playback");
     HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     Ok(client->SetEventHandle(ready), "event");
     UINT32 size = 0;
@@ -174,7 +188,8 @@ void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevic
     Ok(client->GetService(IID_PPV_ARGS(&render)), "render");
     REFERENCE_TIME period = 0;
     Ok(client->GetDevicePeriod(&period, nullptr), "period");
-    const UINT32 keep = std::min<UINT32>(size, static_cast<UINT32>(2 * period * format->nSamplesPerSec / 10'000'000));
+    // Two periods wait, as in SoundStudio.
+    const UINT32 keep = std::min<UINT32>(size, shortest ? 2 * least : static_cast<UINT32>(2 * period * format->nSamplesPerSec / 10'000'000));
     const auto tone = static_cast<uint64_t>(seconds * format->nSamplesPerSec);
     // Not a multiple of the period, so that the clicks fall on every part of it.
     const uint64_t apart = format->nSamplesPerSec / 4 + 131;
@@ -187,7 +202,7 @@ void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevic
         const double now = Now();
         if (started) {
             player.worst_pause = std::max(player.worst_pause, now - before);
-            if (waiting == 0) ++player.starved;
+            if (waiting == 0) player.starved.push_back(now);
         }
         before = now;
         const UINT32 frames = waiting < keep ? keep - waiting : 0;
@@ -199,7 +214,7 @@ void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevic
             for (UINT32 i = 0; i < frames; ++i, ++at) {
                 float sample = 0;
                 if (at < tone) {
-                    sample = static_cast<float>(kAmplitude * std::sin(2 * kPi * kHertz * static_cast<double>(at % format->nSamplesPerSec) / format->nSamplesPerSec));
+                    sample = static_cast<float>(amplitude * std::sin(2 * kPi * hertz * static_cast<double>(at % format->nSamplesPerSec) / format->nSamplesPerSec));
                 } else if (at > tone && (at - tone) % apart == 0) {
                     sample = kClick;
                     click = true;
@@ -222,8 +237,20 @@ void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevic
 struct Recording {
     std::vector<float> samples;  // the first channel
     double rate = 0;
-    unsigned gaps = 0;  // as Windows reports them
+    std::vector<double> gaps;  // when Windows says that the recorder came too late
     std::vector<double> clicks;
+    std::vector<std::pair<size_t, double>> arrived;  // the first sample of each packet, and when it came
+
+    double When(size_t sample) const {
+        const auto next = std::upper_bound(arrived.begin(), arrived.end(), sample, [](size_t s, const auto& a) { return s < a.first; });
+        return next == arrived.begin() ? 0 : std::prev(next)->second;
+    }
+    // By the clock of the computer. The first second is left out: a recording may begin with a backlog.
+    double RealRate() const {
+        const auto first = std::find_if(arrived.begin(), arrived.end(), [&](const auto& a) { return a.second > arrived.front().second + 1; });
+        if (first == arrived.end() || first == std::prev(arrived.end())) return 0;
+        return static_cast<double>(arrived.back().first - first->first) / (arrived.back().second - first->second);
+    }
 };
 
 // The clicks are louder than the tone.
@@ -242,11 +269,13 @@ Recording Record(double seconds, IMMDevice* from) {
     result.rate = format->nSamplesPerSec;
     // Moving an hour of sound to a larger place would take longer than Windows waits.
     result.samples.reserve(static_cast<size_t>((seconds + 1) * result.rate));
+    result.arrived.reserve(static_cast<size_t>((seconds + 1) * 400));
     const double began = Now();
     Ok(client->Start(), "start");
     bool first = true;
     while (Now() - began < seconds) {
-        if (WaitForSingleObject(ready, 2000) != WAIT_OBJECT_0) Fail("Windows records nothing");
+        // Long enough for a computer that has just woken.
+        if (WaitForSingleObject(ready, 20'000) != WAIT_OBJECT_0) Fail("Windows records nothing");
         for (;;) {
             BYTE* data = nullptr;
             UINT32 frames = 0;
@@ -255,8 +284,9 @@ Recording Record(double seconds, IMMDevice* from) {
             if (got == AUDCLNT_S_BUFFER_EMPTY) break;
             Ok(got, "sound");
             const double now = Now();
-            if (!first && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ++result.gaps;
+            if (!first && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) result.gaps.push_back(now);
             first = false;
+            result.arrived.emplace_back(result.samples.size(), now);
             for (UINT32 i = 0; i < frames; ++i) {
                 const float sample = flags & AUDCLNT_BUFFERFLAGS_SILENT ? 0 : reinterpret_cast<float*>(data)[i * format->nChannels];
                 result.samples.push_back(sample);
@@ -272,10 +302,137 @@ Recording Record(double seconds, IMMDevice* from) {
     return result;
 }
 
-int Loopback(double seconds, double level, bool mute) {
+// Looks on every processor whether a thread of the highest class for sound gets to run every millisecond.
+class Watch {
+public:
+    struct Stall { double when, pause; };
+    Watch() : stalls_(std::max(1u, std::thread::hardware_concurrency())) {
+        for (size_t i = 0; i < stalls_.size(); ++i) {
+            threads_.emplace_back([this, i] {
+                SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR{1} << i);
+                Hurry();
+                for (double before = Now(); !end_;) {
+                    Sleep(1);
+                    const double now = Now();
+                    if (now - before > kLate) stalls_[i].push_back({now, now - before});
+                    before = now;
+                }
+            });
+        }
+    }
+    std::vector<Stall> Stop() {
+        end_ = true;
+        for (std::thread& thread : threads_) thread.join();
+        std::vector<Stall> all;
+        for (const auto& one : stalls_) all.insert(all.end(), one.begin(), one.end());
+        double worst = 0;
+        for (const Stall& stall : all) worst = std::max(worst, stall.pause);
+        std::printf("the machine kept a thread waiting for more than %.0f ms %zu times, %.0f ms at worst\n", 1000 * kLate, all.size(), 1000 * worst);
+        return all;
+    }
+
+private:
+    // SoundStudio has two short periods waiting in the real speaker, 5.3 ms.
+    static constexpr double kLate = 0.005;
+    std::atomic<bool> end_{false};
+    std::vector<std::vector<Stall>> stalls_;
+    std::vector<std::thread> threads_;
+};
+
+struct Break {
+    size_t at;
+    double when;
+    double silent;  // seconds of nothing at all that follow
+};
+
+// A clean tone obeys x[n+1] = 2 cos(w) x[n] - x[n-1]; a lost or repeated sample does not. What is less than 20 ms
+// apart is one break.
+std::vector<Break> FindBreaks(const Recording& recording, size_t from, size_t to, double tolerance) {
+    const auto& x = recording.samples;
+    const double turn = 2 * std::cos(2 * kPi * kHertz / recording.rate);
+    const auto apart = static_cast<size_t>(recording.rate / 50);
+    std::vector<Break> breaks;
+    size_t last = 0;
+    for (size_t i = from; i < to; ++i) {
+        if (std::abs(x[i + 1] - turn * x[i] + x[i - 1]) <= tolerance) continue;
+        if (breaks.empty() || i - last > apart) breaks.push_back({i, recording.When(i), 0});
+        last = i;
+        size_t quiet = i + 1;
+        while (quiet < to && std::abs(x[quiet]) < 1e-5f) ++quiet;
+        if (quiet - i > 10) {
+            breaks.back().silent += static_cast<double>(quiet - i) / recording.rate;
+            last = i = quiet;
+        }
+    }
+    return breaks;
+}
+
+template <class T, class When>
+const T* Around(const std::vector<T>& all, double from, double to, When when) {
+    const auto found = std::find_if(all.begin(), all.end(), [&](const T& one) { return when(one) >= from && when(one) <= to; });
+    return found == all.end() ? nullptr : &*found;
+}
+bool Any(const std::vector<double>& all, double from, double to) {
+    return Around(all, from, to, [](double t) { return t; }) != nullptr;
+}
+
+// How fast a speaker really plays, by the clock of the computer.
+class Pace {
+public:
+    explicit Pace(IMMDevice* speaker) : client_(Open<IAudioClient>(speaker)) {
+        WAVEFORMATEX* format = nullptr;
+        Ok(client_->GetMixFormat(&format), "format");
+        rate_ = format->nSamplesPerSec;
+        Ok(client_->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10'000'000, 0, format, nullptr), "pace");
+        Ok(client_->GetService(IID_PPV_ARGS(&clock_)), "clock");
+        Ok(client_->GetService(IID_PPV_ARGS(&render_)), "render");
+        Ok(client_->GetBufferSize(&size_), "buffer size");
+        Fill();
+        Ok(client_->Start(), "start");
+        Sleep(500);
+        began_ = Read();
+        // It only moves while there is something to play. One second waits, so this need not hurry.
+        filling_ = std::thread([this] {
+            for (; !end_; Sleep(100)) Fill();
+        });
+    }
+    double Stop() {
+        const auto now = Read();
+        end_ = true;
+        filling_.join();
+        client_->Stop();
+        return rate_ * (now.first - began_.first) / (now.second - began_.second);
+    }
+
+private:
+    void Fill() {
+        UINT32 waiting = 0;
+        BYTE* data = nullptr;
+        Ok(client_->GetCurrentPadding(&waiting), "padding");
+        Ok(render_->GetBuffer(size_ - waiting, &data), "room");
+        Ok(render_->ReleaseBuffer(size_ - waiting, AUDCLNT_BUFFERFLAGS_SILENT), "silence");
+    }
+    // Seconds played, and when.
+    std::pair<double, double> Read() const {
+        UINT64 frequency = 1, position = 0, when = 0;
+        Ok(clock_->GetFrequency(&frequency), "clock");
+        Ok(clock_->GetPosition(&position, &when), "clock");
+        return {static_cast<double>(position) / static_cast<double>(frequency), static_cast<double>(when) / 1e7};
+    }
+    IAudioClient* client_;
+    IAudioClock* clock_ = nullptr;
+    IAudioRenderClient* render_ = nullptr;
+    UINT32 size_ = 0;
+    std::atomic<bool> end_{false};
+    std::thread filling_;
+    double rate_ = 0;
+    std::pair<double, double> began_;
+};
+
+int Loopback(double seconds, double level, bool mute, IMMDevice* speaker, bool shortest) {
     // The volume is given back even if something fails afterwards: nothing between here and there ends the program
     // but a broken Windows.
-    IAudioEndpointVolume* volume = Open<IAudioEndpointVolume>(OurSpeaker());
+    IAudioEndpointVolume* volume = Open<IAudioEndpointVolume>(speaker);
     float old_level = 0;
     BOOL old_mute = FALSE;
     Ok(volume->GetMasterVolumeLevelScalar(&old_level), "volume");
@@ -292,23 +449,26 @@ int Loopback(double seconds, double level, bool mute) {
     std::atomic<bool> end{false};
     Player player;
     constexpr double kClicksFor = 8;
-    std::thread playing([&] { Play(end, seconds, player, OurSpeaker()); });
-    const Recording recording = Record(seconds + kClicksFor, OurSpeaker());
+    Watch watch;
+    std::thread playing([&] { Play(end, seconds, player, speaker, kHertz, kAmplitude, shortest); });
+    const Recording recording = Record(seconds + kClicksFor, speaker);
     end = true;
     playing.join();
+    const std::vector<Watch::Stall> stalls = watch.Stop();
     volume->SetMasterVolumeLevelScalar(old_level, nullptr);
     volume->SetMute(old_mute, nullptr);
 
     std::printf("volume %.0f %% (%.1f dB)%s; volume by the %s, mute by the %s\n", level, decibels, muted ? ", muted" : "",
                 hardware & ENDPOINT_HARDWARE_SUPPORT_VOLUME ? "driver" : "software of Windows",
                 hardware & ENDPOINT_HARDWARE_SUPPORT_MUTE ? "driver" : "software of Windows");
-    std::printf("the player waited %.0f ms at worst and found nothing left %u times\n", 1000 * player.worst_pause, player.starved);
+    std::printf("the player waited %.0f ms at worst and found nothing left %zu times\n", 1000 * player.worst_pause, player.starved.size());
 
     const auto& x = recording.samples;
     const auto start = static_cast<size_t>(std::find_if(x.begin(), x.end(), [](float s) { return std::abs(s) > 0.01f; }) - x.begin());
     const size_t from = start + 4800;
-    const size_t to = start + static_cast<size_t>((seconds - 0.1) * recording.rate);
-    if (to + 1 >= x.size()) Fail("the tone was not recorded");
+    if (from + 1 >= x.size()) Fail("the tone was not recorded");
+    // Less is there if the computer slept meanwhile.
+    const size_t to = std::min(x.size() - 1, start + static_cast<size_t>((seconds - 0.1) * recording.rate));
     double power = 0;
     float peak = 0;
     for (size_t i = from; i < to; ++i) {
@@ -316,18 +476,18 @@ int Loopback(double seconds, double level, bool mute) {
         peak = std::max(peak, std::abs(x[i]));
     }
     const double loud = std::sqrt(2 * power / static_cast<double>(to - from));
-    std::printf("%zu samples at %.0f Hz, level %.4f, peak %.4f, gaps reported %u\n", x.size(), recording.rate, loud, peak, recording.gaps);
+    std::printf("%zu samples at %.0f Hz (%.1f by the clock), level %.4f, peak %.4f, gaps reported %zu\n", x.size(), recording.rate,
+                recording.RealRate(), loud, peak, recording.gaps.size());
 
-    // A clean tone obeys x[n+1] = 2 cos(w) x[n] - x[n-1]; a lost or repeated sample does not.
-    const double turn = 2 * std::cos(2 * kPi * kHertz / recording.rate);
-    unsigned breaks = 0;
-    for (size_t i = from; i < to; ++i) {
-        if (std::abs(x[i + 1] - turn * x[i] + x[i - 1]) > 0.002) {
-            if (breaks++ < 5) std::printf("broken at %.3f s\n", static_cast<double>(i) / recording.rate);
-            i += 3;
-        }
+    const std::vector<Break> breaks = FindBreaks(recording, from, to, 0.002);
+    for (size_t i = 0; i < breaks.size() && i < 20; ++i) {
+        const Break& b = breaks[i];
+        const auto* stall = Around(stalls, b.when - 0.1, b.when + 0.1, [](const Watch::Stall& s) { return s.when; });
+        std::printf("broken at %.3f s, %.1f ms of silence; around it the player was %s, the recorder %s, the machine %s\n",
+                    static_cast<double>(b.at) / recording.rate, 1000 * b.silent, Any(player.starved, b.when - 0.1, b.when + 0.1) ? "late" : "in time",
+                    Any(recording.gaps, b.when - 0.1, b.when + 0.1) ? "late" : "in time", stall ? "stood still" : "kept up");
     }
-    std::printf("%u breaks in the tone\n", breaks);
+    std::printf("%zu breaks in the tone\n", breaks.size());
 
     std::vector<double> delays;
     // The recorder ends before the player does.
@@ -340,7 +500,7 @@ int Loopback(double seconds, double level, bool mute) {
     }
     std::fflush(stdout);
     if (std::abs(loud - kAmplitude) > 0.005) Fail("another loudness");
-    if (breaks) Fail("the tone is not whole");
+    if (!breaks.empty()) Fail("the tone is not whole");
     if (delays.size() < 20) Fail("too few clicks arrived", static_cast<long>(delays.size()));
     return 0;
 }
@@ -539,30 +699,66 @@ int Through(double seconds) {
     std::thread playing([&] { Play(end, seconds + 60, player, chosen); });
     // SoundStudio needs a moment to settle its buffers.
     Sleep(2000);
-    const Recording recording = Record(seconds, RealSpeaker());
+    Watch watch;
+    Pace pace_ours(chosen), pace_real(RealSpeaker());
+    Recording before;
+    std::thread listening([&] {
+        Ok(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
+        before = Record(seconds, chosen);
+    });
+    const Recording after = Record(seconds, RealSpeaker());
+    listening.join();
+    const double ours = pace_ours.Stop(), real = pace_real.Stop();
     end = true;
     playing.join();
-    const auto& x = recording.samples;
-    if (x.size() < 2) Fail("nothing was recorded");
-    double power = 0;
-    for (size_t i = 0; i < x.size(); ++i) {
-        power += static_cast<double>(x[i]) * x[i];
+    const std::vector<Watch::Stall> stalls = watch.Stop();
+    std::printf("the player found nothing left %zu times\n", player.starved.size());
+
+    std::vector<Break> found[2];
+    for (const Recording* recording : {static_cast<const Recording*>(&before), &after}) {
+        const auto& x = recording->samples;
+        if (x.size() < 2) Fail("nothing was recorded");
+        double power = 0;
+        for (const float s : x) power += static_cast<double>(s) * s;
+        const double loud = std::sqrt(2 * power / static_cast<double>(x.size()));
+        // SoundStudio changes the loudness and follows the clock, so only a real jump counts.
+        auto& breaks = found[recording == &after];
+        breaks = FindBreaks(*recording, 1, x.size() - 1, 0.02 * loud);
+        std::printf("%s SoundStudio: %.1f s at %.1f Hz by the clock, level %.4f, gaps reported %zu, %zu breaks\n",
+                    recording == &after ? "after " : "before", static_cast<double>(x.size()) / recording->rate, recording->RealRate(), loud,
+                    recording->gaps.size(), breaks.size());
+        if (loud < 0.001) Fail(recording == &after ? "the real speaker is silent" : "our speaker is silent");
     }
-    const double loud = std::sqrt(2 * power / static_cast<double>(x.size()));
-    std::printf("the player found nothing left %u times\n", player.starved);
-    std::printf("%.1f s heard, level %.4f, gaps reported %u\n", static_cast<double>(x.size()) / recording.rate, loud, recording.gaps);
-    if (loud < 0.001) Fail("the real speaker is silent");
-    // SoundStudio changes the loudness and follows the clock, so only a real jump counts.
-    const double turn = 2 * std::cos(2 * kPi * kHertz / recording.rate);
-    unsigned breaks = 0;
-    for (size_t i = 1; i + 1 < x.size(); ++i) {
-        if (std::abs(x[i + 1] - turn * x[i] + x[i - 1]) > 0.02 * loud) {
-            if (breaks++ < 5) std::printf("broken at %.3f s\n", static_cast<double>(i) / recording.rate);
-            i += static_cast<size_t>(recording.rate / 50);
-        }
+    // SoundStudio plays at most 0.5 % faster or slower to follow a speaker. Beyond that the sound piles up, and it
+    // has to jump, which leaves no silence. No real sound card is that far off, but an emulated one can be.
+    const bool cannot_follow = std::abs(real / ours - 1) > 0.005;
+    std::printf("our speaker plays at %.1f Hz, the real one at %.1f Hz%s\n", ours, real, cannot_follow ? ": too far apart for SoundStudio" : "");
+    // With this many pauses there is one near every break, whether it caused it or not.
+    const bool busy = static_cast<double>(stalls.size()) * 0.3 > 0.2 * seconds;
+    unsigned unexplained = 0, unclear = 0;
+    for (const Break& b : found[1]) {
+        // What SoundStudio got is heard up to a quarter of a second later.
+        const Break* input = Around(found[0], b.when - 0.25, b.when + 0.05, [](const Break& one) { return one.when; });
+        const auto* stall = Around(stalls, b.when - 0.25, b.when + 0.05, [](const Watch::Stall& s) { return s.when; });
+        const bool recorder = Any(after.gaps, b.when - 0.05, b.when + 0.05);
+        // A late recorder loses sound, but does not hear silence.
+        const bool jump = b.silent == 0;
+        const char* cause = input                   ? "it was broken before SoundStudio"
+                            : jump && cannot_follow ? "a jump, since the real speaker runs too fast or slow"
+                            : jump && recorder      ? "the recorder of the test was late"
+                            : busy                  ? "cannot be told, the machine stands still all the time"
+                            : stall                 ? "the machine stood still"
+                                                    : "";
+        if (!*cause) ++unexplained;
+        if (busy && !input && !(jump && (cannot_follow || recorder))) ++unclear;
+        std::printf("broken at %.3f s, %.1f ms of silence: %s", static_cast<double>(b.at) / after.rate, 1000 * b.silent,
+                    *cause ? cause : "NOT the test machine, so SoundStudio or the real speaker");
+        if (stall) std::printf(" (a pause of %.0f ms)", 1000 * stall->pause);
+        std::printf("\n");
     }
-    std::printf("%u breaks in the tone\n", breaks);
-    if (breaks) Fail("the tone is not whole");
+    std::printf("%zu breaks in the tone, %u of them not of the test machine, %u cannot be told\n", found[1].size(), unexplained, unclear);
+    if (unclear) Fail("the machine is too busy for an answer");
+    if (unexplained) Fail("the tone is not whole");
     return 0;
 }
 
@@ -591,6 +787,67 @@ int Choose(IMMDevice* device) {
     return 0;
 }
 
+// How loud the tone is in the recording.
+double LevelOf(double hertz, const Recording& recording, size_t from, size_t to) {
+    double s = 0, c = 0;
+    for (size_t i = from; i < to; ++i) {
+        const double turn = 2 * kPi * hertz * static_cast<double>(i) / recording.rate;
+        s += recording.samples[i] * std::sin(turn);
+        c += recording.samples[i] * std::cos(turn);
+    }
+    return 2 * std::sqrt(s * s + c * c) / static_cast<double>(to - from);
+}
+
+constexpr double kOtherHertz = 440;
+constexpr float kQuiet = 0.25f;  // both together stay below what the limiter of Windows touches
+
+int PlayOther(double seconds) {
+    std::atomic<bool> end{false};
+    Player player;
+    std::thread playing([&] { Play(end, seconds + 60, player, OurSpeaker(), kOtherHertz, kQuiet); });
+    Sleep(static_cast<DWORD>(1000 * seconds));
+    end = true;
+    playing.join();
+    return 0;
+}
+
+int Mixed(double seconds) {
+    char self[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, self, MAX_PATH);
+    std::string command = "\"" + std::string(self) + "\" other " + std::to_string(seconds + 4);
+    STARTUPINFOA startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION other{};
+    if (!CreateProcessA(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &other)) Fail("the other program", GetLastError());
+    std::atomic<bool> end{false};
+    Player player;
+    std::thread playing([&] { Play(end, seconds + 60, player, OurSpeaker(), kHertz, kQuiet); });
+    Sleep(2000);
+    const Recording recording = Record(seconds, OurSpeaker());
+    end = true;
+    playing.join();
+    WaitForSingleObject(other.hProcess, 10'000);
+    const auto& x = recording.samples;
+    // Each tone obeys the rule of FindBreaks, and what is left after the one is left to the other.
+    const double turn = 2 * std::cos(2 * kPi * kHertz / recording.rate), turn_other = 2 * std::cos(2 * kPi * kOtherHertz / recording.rate);
+    const size_t from = 4800, to = (x.size() / 4800 - 1) * 4800;
+    if (x.size() < 14400) Fail("nothing was recorded");
+    unsigned breaks = 0;
+    const auto rest = [&](size_t i) { return x[i + 1] - turn * x[i] + x[i - 1]; };
+    for (size_t i = from; i < to; ++i) {
+        if (std::abs(rest(i + 1) - turn_other * rest(i) + rest(i - 1)) > 0.002) {
+            ++breaks;
+            i += static_cast<size_t>(recording.rate / 50);
+        }
+    }
+    const double level = LevelOf(kHertz, recording, from, to), level_other = LevelOf(kOtherHertz, recording, from, to);
+    std::printf("two programs: %.4f at %.0f Hz and %.4f at %.0f Hz, %u breaks, the player found nothing left %zu times\n", level, kHertz, level_other,
+                kOtherHertz, breaks, player.starved.size());
+    if (std::abs(level - kQuiet) > 0.003 || std::abs(level_other - kQuiet) > 0.003) Fail("another loudness");
+    if (breaks) Fail("the tones are not whole");
+    return 0;
+}
+
 int Cycle(int times) {
     for (int i = 0; i < times; ++i) {
         std::atomic<bool> end{false};
@@ -614,15 +871,19 @@ int main(int argc, char** argv) {
     if (what == "list") return List();
     if (what == "loopback" && a >= 1) {
         const bool mute = argc > 3 && std::string(argv[argc - 1]) == "mute";
-        const double level = argc > 3 && std::string(argv[3]) != "mute" ? std::atof(argv[3]) : 100;
-        return Loopback(a, level, mute);
+        const bool real = argc > 3 && std::string(argv[3]) == "real";
+        const bool shortest = real && argc > 4 && std::string(argv[4]) == "short";
+        const double level = argc > 3 && !real && std::string(argv[3]) != "mute" ? std::atof(argv[3]) : 100;
+        return Loopback(a, level, mute, real ? RealSpeaker() : OurSpeaker(), shortest);
     }
     if (what == "controls") return Controls();
     if (what == "exclusive") return Exclusive();
     if (what == "buffers") return Buffers();
     if (what == "cycle" && a >= 1) return Cycle(static_cast<int>(a));
+    if (what == "mixed" && a >= 1) return Mixed(a);
+    if (what == "other" && a >= 1) return PlayOther(a);  // started by "mixed"
     if (what == "through" && a >= 1) return Through(a);
     if (what == "choose" && argc == 3) return Choose(std::string(argv[2]) == "own" ? OurSpeaker() : RealSpeaker());
-    std::puts("list | loopback <seconds> [level %] [mute] | controls | exclusive | buffers | cycle <times> | through <seconds> | choose own|real");
+    std::puts("list | loopback <seconds> [level %] [mute | real [short]] | mixed <seconds> | controls | exclusive | buffers | cycle <times> | through <seconds> | choose own|real");
     return 2;
 }
