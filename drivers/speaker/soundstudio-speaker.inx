@@ -1,0 +1,116 @@
+; The virtual speaker of SoundStudio. build.ps1 fills in the version and the architecture.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+DriverVer   = 01/01/2026,1.0.0.0
+CatalogFile = soundstudio-speaker.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models,NT$ARCH$.10.0...22000
+
+[Models.NT$ARCH$.10.0...22000]
+%Device% = Speaker, ROOT\SoundStudioSpeaker
+
+[SourceDisksNames]
+1 = %Disk%
+
+[SourceDisksFiles]
+soundstudio-speaker.sys = 1
+
+[DestinationDirs]
+Files = 13
+
+[Files]
+soundstudio-speaker.sys
+
+[Speaker.NT]
+Include   = ks.inf,wdmaudio.inf
+Needs     = KS.Registration,WDMAUDIO.Registration
+CopyFiles = Files
+AddReg    = Speaker.AddReg
+
+[Speaker.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,soundstudio-speaker.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%Device%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%Device%
+; PINNAME_SoundStudioSpeaker in src/driver.cpp.
+HKR,MediaCategories\{3D52A9F9-B1FD-4520-9085-2499B93F8C8D},Name,,%Speaker%
+
+[Speaker.NT.HW]
+AddReg = Speaker.HW.AddReg
+
+[Speaker.HW.AddReg]
+HKR,,DeviceType,0x10001,0x0000001D ; FILE_DEVICE_SOUND
+; Every program may play, as with other speakers.
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GRGWGX;;;WD)(A;;GRGWGX;;;RC)"
+
+[Speaker.NT.Services]
+AddService = SoundStudioSpeaker,0x00000002,Service
+
+[Service]
+DisplayName   = %Service%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\soundstudio-speaker.sys
+
+; "wave" and "topology" are the names in StartDevice.
+[Speaker.NT.Interfaces]
+AddInterface = %KSCATEGORY_AUDIO%,wave,Interface.Wave
+AddInterface = %KSCATEGORY_REALTIME%,wave,Interface.Wave
+AddInterface = %KSCATEGORY_RENDER%,wave,Interface.Wave
+AddInterface = %KSCATEGORY_AUDIO%,topology,Interface.Topology
+AddInterface = %KSCATEGORY_TOPOLOGY%,topology,Interface.Topology
+
+[Interface.Wave]
+AddReg = Interface.Wave.AddReg
+
+[Interface.Wave.AddReg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Speaker%
+
+[Interface.Topology]
+AddReg = Interface.Topology.AddReg
+
+[Interface.Topology.AddReg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Speaker%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+; Windows calls everything "Speakers" that is one, whatever name its pin has.
+HKR,EP\0,%PKEY_Device_DeviceDesc%,,%Speaker%
+; SoundStudio knows its speaker by this, whatever the user calls it.
+HKR,EP\0,%OWN_SPEAKER%,0x00010001,1
+; What the settings of Windows write when exclusive control is turned off: the loopback hears nothing of a
+; program that has the speaker for itself.
+HKR,EP\0,%ALLOW_EXCLUSIVE%,0x00010001,0
+HKR,EP\0,%EXCLUSIVE_FIRST%,0x00010001,0
+
+[Strings]
+Proxy                = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO     = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER    = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME  = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY  = "{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNODETYPE_ANY       = "{00000000-0000-0000-0000-000000000000}"
+PKEY_AudioEndpoint_Association = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+PKEY_Device_DeviceDesc = "{A45C254E-DF1C-4EFD-8020-67D146A850E0},2"
+OWN_SPEAKER          = "{6E3C0B5A-9D47-4C1E-8F62-2A7B51D0C983},2"
+; Not in the headers of Windows.
+ALLOW_EXCLUSIVE      = "{B3F8FA53-0004-438E-9003-51A46E139BFC},3"
+EXCLUSIVE_FIRST      = "{B3F8FA53-0004-438E-9003-51A46E139BFC},4"
+
+; Windows shows "Speaker (Device)".
+Provider = "SoundStudio"
+Disk     = "SoundStudio Virtual Speaker"
+Device   = "Virtual Speaker"
+Speaker  = "SoundStudio"
+Service  = "SoundStudio Virtual Speaker"
