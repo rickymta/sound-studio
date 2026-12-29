@@ -1,6 +1,6 @@
 # Loa ảo của SoundStudio: thiết kế
 
-Trạng thái: chờ duyệt. Người dùng đã chọn hướng "chỉ một loa ảo, không có micro ảo" ngày 2026-12-29.
+Trạng thái: người dùng đã duyệt ngày 2026-12-29.
 
 ## Vì sao
 
