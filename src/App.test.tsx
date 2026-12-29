@@ -48,8 +48,11 @@ describe('turning sound on and off', () => {
   });
 
   test('without VB-CABLE it cannot be turned on', async () => {
-    await open({ cableInstalled: false, notices: ['cableMissing'] });
+    await open({ cableInstalled: false });
     expect(button('Bật tiếng').disabled).toBe(true);
+    // Stays when the notice has gone.
+    fireEvent.click(button('cài VB-CABLE'));
+    await waitFor(() => expect(fakeApi.openLink).toHaveBeenCalledWith('cable'));
   });
 
   test('sound can always be turned off, even when a device is gone', async () => {

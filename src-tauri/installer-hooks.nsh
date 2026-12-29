@@ -26,6 +26,8 @@
 
 ; The cable stays on the computer, so it must not keep the names of an app that is gone.
 !macro NSIS_HOOK_PREUNINSTALL
+  ; A running app would give them again.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   nsExec::Exec '"$INSTDIR\sound-guard.exe" --unname-cable'
   Pop $0
   ${IfNot} ${Silent}

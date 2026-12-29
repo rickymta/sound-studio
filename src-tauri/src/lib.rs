@@ -378,8 +378,14 @@ pub fn run() {
             let for_devices = shared.clone();
             let devices = watch_devices(Box::new(move || {
                 for_devices.session().refresh_devices();
-                // VB-CABLE may just have been installed.
-                name_devices();
+                // VB-CABLE may just have been installed, and its setup writes the names last,
+                // which Windows does not report.
+                thread::spawn(|| {
+                    for pause in [0, 5, 15] {
+                        thread::sleep(Duration::from_secs(pause));
+                        name_devices();
+                    }
+                });
             }));
             let for_sleep = shared.clone();
             let sleep = watch_sleep(Box::new(move |power| match power {
