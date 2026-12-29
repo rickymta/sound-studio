@@ -34,7 +34,7 @@ const SETUP: &str = "VBCABLE_Setup_x64.exe";
 /// How long Windows may take to show the cable after its setup has ended.
 const APPEARS: Duration = Duration::from_secs(10);
 /// How long after that Windows may still make it the default device.
-const SETTLES: Duration = Duration::from_secs(4);
+const SETTLES: Duration = Duration::from_secs(8);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CableError {
@@ -79,9 +79,12 @@ pub fn install_cable() -> Result<(), CableError> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    before.put_back();
-    std::thread::sleep(SETTLES);
-    before.put_back();
+    // A change of the default can take some seconds to show while the sound service is busy.
+    let until = Instant::now() + SETTLES;
+    while Instant::now() < until {
+        before.put_back();
+        std::thread::sleep(Duration::from_millis(500));
+    }
     Ok(())
 }
 
