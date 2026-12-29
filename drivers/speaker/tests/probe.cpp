@@ -7,6 +7,9 @@
 //   probe exclusive                             whether a program may have the speaker for itself
 //   probe buffers                               streams with buffers of every size, also huge ones
 //   probe cycle <times>                         opens and closes playback and recording
+//   probe through <seconds>                     plays 1 kHz into the default speaker, which must be ours, and
+//                                               records what SoundStudio makes of it on the real speaker
+//   probe choose own | real                     makes that one the default speaker
 #define NOMINMAX
 #include <windows.h>
 #include <initguid.h>
@@ -109,6 +112,13 @@ IMMDevice* OurSpeaker() {
     Fail("the speaker of SoundStudio is not there");
 }
 
+IMMDevice* RealSpeaker() {
+    for (IMMDevice* device : Endpoints(eRender)) {
+        if (!IsOurs(device)) return device;
+    }
+    Fail("there is no other speaker");
+}
+
 template <class T>
 T* Open(IMMDevice* device) {
     T* made = nullptr;
@@ -129,13 +139,12 @@ int List() {
             const bool own = IsOurs(device);
             std::printf("%s %ls%s\n", name == usual ? "*" : " ", name.c_str(), own ? "   <- OWN_SPEAKER" : "");
             if (own && flow == eRender && name == kName) ++ours;
+            if (flow == eCapture && name.find(L"Virtual Speaker") != std::wstring::npos) ++microphones;
         }
         std::printf("%zu %s\n", all.size(), flow == eRender ? "speakers" : "microphones");
-        if (flow == eCapture) microphones = all.size();
     }
     if (ours != 1) Fail("there is not exactly one speaker of SoundStudio", ours);
-    // The test machine has none of its own.
-    if (microphones) Fail("there is a microphone", static_cast<long>(microphones));
+    if (microphones) Fail("the driver made a microphone", static_cast<long>(microphones));
     return 0;
 }
 
@@ -149,10 +158,10 @@ struct Player {
 };
 
 // The tone for `seconds`, then silence with a click now and then, until `end`.
-void Play(const std::atomic<bool>& end, double seconds, Player& player) {
+void Play(const std::atomic<bool>& end, double seconds, Player& player, IMMDevice* into) {
     Ok(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM");
     Hurry();
-    IAudioClient* client = Open<IAudioClient>(OurSpeaker());
+    IAudioClient* client = Open<IAudioClient>(into);
     WAVEFORMATEX* format = nullptr;
     Ok(client->GetMixFormat(&format), "format");
     // Two periods wait, as in SoundStudio.
@@ -218,10 +227,10 @@ struct Recording {
 };
 
 // The clicks are louder than the tone.
-Recording Record(double seconds) {
+Recording Record(double seconds, IMMDevice* from) {
     Recording result;
     Hurry();
-    IAudioClient* client = Open<IAudioClient>(OurSpeaker());
+    IAudioClient* client = Open<IAudioClient>(from);
     WAVEFORMATEX* format = nullptr;
     Ok(client->GetMixFormat(&format), "format");
     Ok(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, format, nullptr),
@@ -231,6 +240,8 @@ Recording Record(double seconds) {
     IAudioCaptureClient* capture = nullptr;
     Ok(client->GetService(IID_PPV_ARGS(&capture)), "capture");
     result.rate = format->nSamplesPerSec;
+    // Moving an hour of sound to a larger place would take longer than Windows waits.
+    result.samples.reserve(static_cast<size_t>((seconds + 1) * result.rate));
     const double began = Now();
     Ok(client->Start(), "start");
     bool first = true;
@@ -281,8 +292,8 @@ int Loopback(double seconds, double level, bool mute) {
     std::atomic<bool> end{false};
     Player player;
     constexpr double kClicksFor = 8;
-    std::thread playing([&] { Play(end, seconds, player); });
-    const Recording recording = Record(seconds + kClicksFor);
+    std::thread playing([&] { Play(end, seconds, player, OurSpeaker()); });
+    const Recording recording = Record(seconds + kClicksFor, OurSpeaker());
     end = true;
     playing.join();
     volume->SetMasterVolumeLevelScalar(old_level, nullptr);
@@ -517,12 +528,75 @@ int Buffers() {
     return 0;
 }
 
+// --- With SoundStudio ---
+
+int Through(double seconds) {
+    IMMDevice* chosen = nullptr;
+    Ok(Devices()->GetDefaultAudioEndpoint(eRender, eConsole, &chosen), "default speaker");
+    if (!IsOurs(chosen)) Fail("our speaker is not the default");
+    std::atomic<bool> end{false};
+    Player player;
+    std::thread playing([&] { Play(end, seconds + 60, player, chosen); });
+    // SoundStudio needs a moment to settle its buffers.
+    Sleep(2000);
+    const Recording recording = Record(seconds, RealSpeaker());
+    end = true;
+    playing.join();
+    const auto& x = recording.samples;
+    if (x.size() < 2) Fail("nothing was recorded");
+    double power = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        power += static_cast<double>(x[i]) * x[i];
+    }
+    const double loud = std::sqrt(2 * power / static_cast<double>(x.size()));
+    std::printf("the player found nothing left %u times\n", player.starved);
+    std::printf("%.1f s heard, level %.4f, gaps reported %u\n", static_cast<double>(x.size()) / recording.rate, loud, recording.gaps);
+    if (loud < 0.001) Fail("the real speaker is silent");
+    // SoundStudio changes the loudness and follows the clock, so only a real jump counts.
+    const double turn = 2 * std::cos(2 * kPi * kHertz / recording.rate);
+    unsigned breaks = 0;
+    for (size_t i = 1; i + 1 < x.size(); ++i) {
+        if (std::abs(x[i + 1] - turn * x[i] + x[i - 1]) > 0.02 * loud) {
+            if (breaks++ < 5) std::printf("broken at %.3f s\n", static_cast<double>(i) / recording.rate);
+            i += static_cast<size_t>(recording.rate / 50);
+        }
+    }
+    std::printf("%u breaks in the tone\n", breaks);
+    if (breaks) Fail("the tone is not whole");
+    return 0;
+}
+
+// Undocumented, but what the settings of Windows use. Only the one call matters here.
+struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) IPolicyConfig : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Unused1() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused2() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused3() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused4() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused5() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused6() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused7() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused8() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused9() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Unused10() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(const wchar_t* id, ERole role) = 0;
+};
+
+int Choose(IMMDevice* device) {
+    constexpr CLSID kPolicy = {0x870AF99C, 0x171D, 0x4F9E, {0xAF, 0x0D, 0xE6, 0x3D, 0xF4, 0x0C, 0x2B, 0xC9}};
+    IPolicyConfig* policy = nullptr;
+    Ok(CoCreateInstance(kPolicy, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy)), "policy");
+    wchar_t* id = nullptr;
+    Ok(device->GetId(&id), "id");
+    for (const ERole role : {eConsole, eMultimedia, eCommunications}) Ok(policy->SetDefaultEndpoint(id, role), "default");
+    return 0;
+}
+
 int Cycle(int times) {
     for (int i = 0; i < times; ++i) {
         std::atomic<bool> end{false};
         Player player;
-        std::thread playing([&] { Play(end, 1, player); });
-        const Recording recording = Record(0.1 + 0.01 * (i % 7));
+        std::thread playing([&] { Play(end, 1, player, OurSpeaker()); });
+        const Recording recording = Record(0.1 + 0.01 * (i % 7), OurSpeaker());
         end = true;
         playing.join();
         if (recording.samples.empty()) Fail("nothing was recorded");
@@ -547,6 +621,8 @@ int main(int argc, char** argv) {
     if (what == "exclusive") return Exclusive();
     if (what == "buffers") return Buffers();
     if (what == "cycle" && a >= 1) return Cycle(static_cast<int>(a));
-    std::puts("list | loopback <seconds> [level %] [mute] | controls | exclusive | buffers | cycle <times>");
+    if (what == "through" && a >= 1) return Through(a);
+    if (what == "choose" && argc == 3) return Choose(std::string(argv[2]) == "own" ? OurSpeaker() : RealSpeaker());
+    std::puts("list | loopback <seconds> [level %] [mute] | controls | exclusive | buffers | cycle <times> | through <seconds> | choose own|real");
     return 2;
 }
