@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_Device_DeviceDesc, PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
 };
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole,
@@ -42,11 +43,13 @@ pub trait Endpoints {
     /// Level (0 to 1) and mute.
     fn volume(&self, id: &str) -> Option<(f32, bool)>;
     fn set_volume(&self, id: &str, scalar: f32, mute: bool) -> Result<(), RouteError>;
-    /// The first usable speaker that is neither CABLE nor FxSound.
+    /// The first usable speaker that is neither CABLE, nor FxSound, nor this app's own.
     fn first_real_render(&self) -> Option<String>;
-    /// Whether the device belongs to VB-CABLE. Needed when the state file is
-    /// corrupt, because the cable's id is then unknown.
+    /// Whether the device belongs to VB-CABLE or is this app's own speaker. Needed when the
+    /// cable's id is unknown: the state file is corrupt, or a new driver changed the id.
     fn is_cable(&self, id: &str) -> bool;
+    /// Whether the device is this app's own speaker.
+    fn is_own_speaker(&self, id: &str) -> bool;
 }
 
 pub struct WindowsEndpoints;
@@ -84,6 +87,12 @@ const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63
 /// Windows adds the driver's name in brackets, and that stays.
 const CABLE_NAME: &str = "CABLE Input";
 const APP_NAME: &str = "SoundStudio";
+
+/// The driver of this app's own speaker sets this property of the device to 1.
+pub const OWN_SPEAKER: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x6e3c0b5a_9d47_4c1e_8f62_2a7b51d0c983),
+    pid: 2,
+};
 
 /// How long Windows may take to report a new default speaker.
 const SWITCH_TIMEOUT: Duration = Duration::from_millis(500);
@@ -154,8 +163,23 @@ fn is_cable_name(names: &[String; 2]) -> bool {
         .any(|n| n.contains("VB-Audio") && n.to_lowercase().contains("cable"))
 }
 
+fn is_own_mark(value: &PROPVARIANT) -> bool {
+    u32::try_from(value).is_ok_and(|mark| mark == 1)
+}
+
+/// Whether this is the app's own virtual speaker, whatever the user calls it.
+fn is_own(device: &IMMDevice) -> windows::core::Result<bool> {
+    // SAFETY: plain COM calls; the returned value frees itself.
+    let mark = unsafe { device.OpenPropertyStore(STGM_READ)?.GetValue(&OWN_SPEAKER) }?;
+    Ok(is_own_mark(&mark))
+}
+
 fn is_fxsound_name(names: &[String; 2]) -> bool {
     names.iter().any(|n| n.to_lowercase().contains("fxsound"))
+}
+
+fn is_real(names: &[String; 2], own: bool) -> bool {
+    !own && !is_cable_name(names) && !is_fxsound_name(names)
 }
 
 fn endpoint_volume(
@@ -171,8 +195,8 @@ fn endpoint_volume(
 }
 
 impl WindowsEndpoints {
-    /// The first active speaker whose names satisfy `wanted`.
-    fn find(wanted: impl Fn(&[String; 2]) -> bool) -> Option<String> {
+    /// The first active speaker that satisfies `wanted`, given its names.
+    fn find(wanted: impl Fn(&[String; 2], &IMMDevice) -> bool) -> Option<String> {
         with_devices(|devices| {
             // SAFETY: plain COM calls on objects that are alive.
             unsafe {
@@ -180,7 +204,7 @@ impl WindowsEndpoints {
                 for index in 0..list.GetCount()? {
                     // One unreadable device must not hide the others.
                     if let Ok(device) = list.Item(index)
-                        && names(&device).is_ok_and(|n| wanted(&n))
+                        && names(&device).is_ok_and(|n| wanted(&n, &device))
                     {
                         return device_id(&device).map(Some);
                     }
@@ -198,9 +222,9 @@ impl WindowsEndpoints {
         // it is called.
         // Another cable of its maker may be there for something else: the engine skips it, too.
         let usual = |n: &[String; 2]| n[1].to_lowercase().contains("vb-audio virtual cable");
-        Self::find(|n| usual(n) && !n[0].contains("16ch"))
-            .or_else(|| Self::find(|n| is_cable_name(n) && !n[0].contains("16ch")))
-            .or_else(|| Self::find(is_cable_name))
+        Self::find(|n, _| usual(n) && !n[0].contains("16ch"))
+            .or_else(|| Self::find(|n, _| is_cable_name(n) && !n[0].contains("16ch")))
+            .or_else(|| Self::find(|n, _| is_cable_name(n)))
     }
 
     /// Shows this app's name in Windows' list of speakers. A name the user chose stays.
@@ -311,13 +335,21 @@ impl Endpoints for WindowsEndpoints {
     }
 
     fn first_real_render(&self) -> Option<String> {
-        Self::find(|n| !is_cable_name(n) && !is_fxsound_name(n))
+        // A device that cannot be asked might be ours, so it does not count.
+        Self::find(|n, device| is_own(device).is_ok_and(|own| is_real(n, own)))
     }
 
     fn is_cable(&self, id: &str) -> bool {
         // SAFETY: plain COM call; the id outlives it.
         with_devices(|devices| names(&unsafe { devices.GetDevice(&HSTRING::from(id)) }?))
             .is_ok_and(|n| is_cable_name(&n))
+            || self.is_own_speaker(id)
+    }
+
+    fn is_own_speaker(&self, id: &str) -> bool {
+        // SAFETY: plain COM call; the id outlives it.
+        with_devices(|devices| is_own(&unsafe { devices.GetDevice(&HSTRING::from(id)) }?))
+            .unwrap_or(false)
     }
 }
 
@@ -377,6 +409,23 @@ mod tests {
         assert!(WindowsEndpoints.is_cable(&id));
         WindowsEndpoints.unname_cable().unwrap();
         assert!(name(&id).starts_with("CABLE Input ("), "{}", name(&id));
+    }
+
+    #[test]
+    fn own_speaker_is_known_by_its_mark_alone() {
+        assert!(is_own_mark(&PROPVARIANT::from(1_u32)));
+        assert!(!is_own_mark(&PROPVARIANT::from(0_u32)));
+        // What Windows returns for a device without the property.
+        assert!(!is_own_mark(&PROPVARIANT::default()));
+    }
+
+    #[test]
+    fn a_real_speaker_is_neither_a_cable_nor_fxsound_nor_ours() {
+        let desk = pair("Speakers", "High Definition Audio Device");
+        assert!(is_real(&desk, false));
+        assert!(!is_real(&desk, true), "renamed by the user, but still ours");
+        assert!(!is_real(&pair("Karaoke", "VB-Audio Virtual Cable"), false));
+        assert!(!is_real(&pair("FxSound", "FxSound Audio Enhancer"), false));
     }
 
     #[test]
