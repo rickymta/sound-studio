@@ -30,7 +30,7 @@ const DEVICES: Device[] = [
   device('fifine', 'Microphone (fifine Microphone)', 'capture', 'normal', 10, 3),
   device(
     'cable-out',
-    'CABLE Output (VB-Audio Virtual Cable)',
+    'SoundStudio (không phải micro) (VB-Audio Virtual Cable)',
     'capture',
     'cableOutput',
     10,
@@ -48,7 +48,7 @@ const DEVICES: Device[] = [
     3,
   ),
   device('bt-sample', 'Tai nghe Bluetooth (thiết bị mẫu)', 'render', 'bluetooth', 10, 10),
-  device('cable-in', 'CABLE Input (VB-Audio Virtual Cable)', 'render', 'cableInput', 2.67, 2),
+  device('cable-in', 'SoundStudio (VB-Audio Virtual Cable)', 'render', 'cableInput', 2.67, 2),
   device('fxsound', 'FxSound Speakers (FxSound Audio Enhancer)', 'render', 'fxSound', 10, 3, true),
 ];
 

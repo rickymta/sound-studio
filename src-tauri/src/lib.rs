@@ -27,6 +27,8 @@ use system::{Power, RealAudio, RealRouting, SleepWatch, watch_sleep};
 
 const TICK: Duration = Duration::from_millis(50);
 const CABLE_PAGE: &str = "https://vb-audio.com/Cable/";
+const CABLE_REFUSED: &str =
+    "Chưa mở được bộ cài VB-CABLE. Hãy thử lại và chọn Yes khi Windows hỏi quyền.";
 
 struct Shared {
     session: Mutex<Session>,
@@ -225,7 +227,11 @@ async fn record_stop(app: State<'_, App>, handle: AppHandle) -> Reply<Take> {
 async fn open_link(app: State<'_, App>, handle: AppHandle, target: String) -> Reply {
     let failed = |_| "Không mở được. Hãy thử lại.".to_owned();
     match target.as_str() {
-        "cable" => tauri_plugin_opener::open_url(CABLE_PAGE, None::<&str>).map_err(failed),
+        "cable" => match cable_setup() {
+            Some(setup) => tauri_plugin_opener::open_path(setup, None::<&str>)
+                .map_err(|_| CABLE_REFUSED.into()),
+            None => tauri_plugin_opener::open_url(CABLE_PAGE, None::<&str>).map_err(failed),
+        },
         "sound-settings" => {
             tauri_plugin_opener::open_url("ms-settings:sound", None::<&str>).map_err(failed)
         }
@@ -287,6 +293,25 @@ fn keep_ticking(app: App, handle: AppHandle) {
             app.tell(&handle, session);
         }
     });
+}
+
+/// Only names: without them everything works the same. The own speaker already has its own.
+fn name_devices() {
+    let own = |d: &DeviceInfo| d.kind == DeviceKind::OwnSpeaker;
+    let _ = if list_devices().is_ok_and(|devices| devices.iter().any(own)) {
+        WindowsEndpoints.unname_cable()
+    } else {
+        WindowsEndpoints.name_cable()
+    };
+}
+
+/// The setup of VB-Audio that the installer brings; not there in a development build.
+fn cable_setup() -> Option<PathBuf> {
+    let setup = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join(r"vb-cable\VBCABLE_Setup_x64.exe");
+    setup.exists().then_some(setup)
 }
 
 /// Kept for as long as the app runs.
@@ -351,7 +376,11 @@ pub fn run() {
             app.manage(shared.clone());
 
             let for_devices = shared.clone();
-            let devices = watch_devices(Box::new(move || for_devices.session().refresh_devices()));
+            let devices = watch_devices(Box::new(move || {
+                for_devices.session().refresh_devices();
+                // VB-CABLE may just have been installed.
+                name_devices();
+            }));
             let for_sleep = shared.clone();
             let sleep = watch_sleep(Box::new(move |power| match power {
                 Power::Sleeps => for_sleep.session().on_sleep(),
@@ -366,15 +395,7 @@ pub fn run() {
             let works = app.global_shortcut().register(keys).is_ok();
             shared.session().set_hotkey(works);
             background::add_tray_icon(app.handle())?;
-            // Only a name: without it everything works the same. The own speaker already has it.
-            thread::spawn(|| {
-                let own = |d: &DeviceInfo| d.kind == DeviceKind::OwnSpeaker;
-                if list_devices().is_ok_and(|devices| devices.iter().any(own)) {
-                    WindowsEndpoints.unname_cable()
-                } else {
-                    WindowsEndpoints.name_cable()
-                }
-            });
+            thread::spawn(name_devices);
             // The user wants music as soon as the app is open, whichever mode was used last.
             shared.session().listen_when_ready(Instant::now());
             if !background::asked_for(std::env::args()) {

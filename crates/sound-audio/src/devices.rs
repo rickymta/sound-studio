@@ -244,6 +244,11 @@ pub fn classify(name: &str, enumerator: &str) -> DeviceKind {
     }
 }
 
+/// VB-CABLE's second playback end, whose name differs between versions.
+pub fn has_16_channels(name: &str) -> bool {
+    name.to_lowercase().replace(' ', "").contains("16ch")
+}
+
 /// Which end of the cable a device is follows from its direction, even when it was renamed.
 fn kind_for(kind: DeviceKind, direction: Direction) -> DeviceKind {
     match (kind, direction) {
@@ -435,6 +440,12 @@ mod tests {
         let kind = classify("Microphone (VB-Audio Virtual Cable)", "ROOT");
         assert_eq!(kind_for(kind, Direction::Capture), DeviceKind::CableOutput);
         assert_eq!(kind_for(kind, Direction::Render), DeviceKind::CableInput);
+        // The name this app gives the recording end does not say "output".
+        let kind = classify(
+            "SoundStudio (không phải micro) (VB-Audio Virtual Cable)",
+            "ROOT",
+        );
+        assert_eq!(kind_for(kind, Direction::Capture), DeviceKind::CableOutput);
         assert_eq!(
             kind_for(DeviceKind::Normal, Direction::Capture),
             DeviceKind::Normal

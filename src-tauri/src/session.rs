@@ -566,7 +566,7 @@ impl Session {
         }
         self.refresh_devices();
         let Some(source) = find_source(&self.devices) else {
-            return Err("Máy chưa có VB-CABLE. Hãy cài trước khi bật tiếng.".into());
+            return Err("Máy chưa có VB-CABLE. Hãy bấm Cài VB-CABLE rồi khởi động lại máy.".into());
         };
         let singing = self.settings.mode == Mode::Sing;
         let mic_id = self.settings.mic_id.clone().filter(|_| singing);
@@ -824,7 +824,7 @@ impl Session {
             return Ok(());
         }
         self.routing.reclaim().map_err(|_| {
-            "Windows không cho chuyển loa. Hãy tự chọn SoundStudio (hoặc CABLE Input) trong cài đặt âm thanh."
+            "Windows không cho chuyển loa. Hãy tự chọn SoundStudio trong cài đặt âm thanh."
                 .to_owned()
         })?;
         self.trouble.default_taken = false;
@@ -1212,7 +1212,7 @@ fn unix_ms() -> u64 {
 
 pub fn describe(error: &AudioError) -> String {
     match error {
-        AudioError::DeviceGone => "Không tìm thấy micro, loa hoặc CABLE. Hãy kiểm tra dây cắm.",
+        AudioError::DeviceGone => "Không tìm thấy micro, loa hoặc VB-CABLE. Hãy kiểm tra dây cắm.",
         AudioError::FormatUnsupported => "Thiết bị này không dùng được với ứng dụng.",
         AudioError::InUse => {
             "Một app khác đang giữ riêng thiết bị này. Hãy đóng app đó rồi thử lại."
@@ -1223,7 +1223,9 @@ pub fn describe(error: &AudioError) -> String {
         AudioError::Forbidden(DeviceKind::OwnSpeaker) => {
             "Không chọn được loa SoundStudio, vì đó là đường nhạc đi vào ứng dụng."
         }
-        AudioError::Forbidden(_) => "Không chọn được CABLE, vì đó là đường nhạc đi vào ứng dụng.",
+        AudioError::Forbidden(_) => {
+            "Không chọn được VB-CABLE, vì đó là đường nhạc đi vào ứng dụng."
+        }
         AudioError::Windows(detail) => return format!("Windows báo lỗi âm thanh: {detail}"),
     }
     .to_owned()

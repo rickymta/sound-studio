@@ -2,6 +2,12 @@
 
 Các thay đổi đáng chú ý của SoundStudio.
 
+## Chưa phát hành
+
+- Bộ cài kèm sẵn **VB-CABLE** nguyên gốc của VB-Audio (www.vb-cable.com, donationware). Máy chưa có thì bộ cài hỏi để cài luôn, không phải tải thêm. Gỡ SoundStudio thì VB-CABLE vẫn ở lại.
+- Trong danh sách micro của Windows, CABLE Output nay hiện là **SoundStudio (không phải micro) (VB-Audio Virtual Cable)**. Gỡ app thì tên cũ trở lại.
+- Nhận đúng loa thường của VB-CABLE bản mới, nơi loa thứ hai tên là "CABLE In 16 Ch".
+
 ## v0.0.3 - 2026-12-26
 
 - **Xuyên âm** khi Nghe nhạc: nghe tiếng xung quanh qua một hoặc nhiều micro mà không tháo tai nghe. Mỗi micro có mức riêng, nhạc tự nhỏ lại khi có người nói, bật tắt bằng Ctrl+Alt+X.

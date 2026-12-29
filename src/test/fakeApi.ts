@@ -14,7 +14,7 @@ export const devices: Device[] = [
   device({ id: 'fifine', name: 'Microphone (fifine Microphone)', direction: 'capture' }),
   device({
     id: 'cable-out',
-    name: 'CABLE Output (VB-Audio Virtual Cable)',
+    name: 'SoundStudio (không phải micro) (VB-Audio Virtual Cable)',
     direction: 'capture',
     kind: 'cableOutput',
   }),
@@ -26,7 +26,7 @@ export const devices: Device[] = [
   device({ id: 'buds', name: 'Headphones (Buds)', direction: 'render', kind: 'bluetooth' }),
   device({
     id: 'cable-in',
-    name: 'CABLE Input (VB-Audio Virtual Cable)',
+    name: 'SoundStudio (VB-Audio Virtual Cable)',
     direction: 'render',
     kind: 'cableInput',
   }),

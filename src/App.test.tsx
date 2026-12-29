@@ -133,7 +133,12 @@ describe('faders', () => {
 
 describe('notices', () => {
   const all: [Notice, RegExp, string?, (() => unknown)?][] = [
-    ['cableMissing', /VB-CABLE/, 'Mở trang tải', () => fakeApi.openLink.mock.calls],
+    [
+      'cableMissing',
+      /VB-CABLE.*VB-Audio.*www\.vb-cable\.com.*donationware/,
+      'Cài VB-CABLE',
+      () => fakeApi.openLink.mock.calls,
+    ],
     ['cableUnneeded', /không cần VB-CABLE nữa/],
     ['defaultTaken', /giành/, 'Chuyển lại', () => fakeApi.reclaimDefault.mock.calls],
     ['fxsoundRunning', /FxSound/],

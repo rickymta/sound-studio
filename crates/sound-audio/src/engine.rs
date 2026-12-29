@@ -17,7 +17,7 @@ pub use crate::core::Meters;
 use crate::core::{Command, Core, CoreSource, Input, MicSink, MusicSink, Shared, Trash, input};
 use crate::devices::{
     AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, SHARED_PERIOD_LIMIT_MS,
-    choose_output_mode, list_devices,
+    choose_output_mode, has_16_channels, list_devices,
 };
 use crate::phone::PhoneLink;
 use crate::recorder::{RecordError, RecordResult, Recorder};
@@ -110,7 +110,7 @@ pub fn find_source(devices: &[DeviceInfo]) -> Option<MusicSource> {
             .filter(|d| d.kind == kind)
             .min_by_key(|d| {
                 let usual = d.name.to_lowercase().contains("vb-audio virtual cable");
-                (!usual, d.name.contains("16ch"))
+                (!usual, has_16_channels(&d.name))
             })
             .map(|d| d.id.clone())
     };
@@ -690,6 +690,7 @@ mod tests {
     #[test]
     fn the_usual_cable_wins_over_the_one_with_16_channels() {
         let devices = [
+            info("CABLE In 16 Ch", Direction::Render, DeviceKind::CableInput),
             info("CABLE In 16ch", Direction::Render, DeviceKind::CableInput),
             info("CABLE Input", Direction::Render, DeviceKind::CableInput),
             info("CABLE Output", Direction::Capture, DeviceKind::CableOutput),
@@ -701,7 +702,7 @@ mod tests {
                 capture: MusicCapture::Device("CABLE Output".to_owned()),
             })
         );
-        assert_eq!(find_source(&devices[..2]), None);
+        assert_eq!(find_source(&devices[..3]), None);
     }
 
     #[test]
@@ -739,14 +740,14 @@ mod tests {
                 DeviceKind::CableInput,
             ),
             info(
-                "CABLE Output (VB-Audio Virtual Cable)",
+                "SoundStudio (không phải micro) (VB-Audio Virtual Cable)",
                 Direction::Capture,
                 DeviceKind::CableOutput,
             ),
         ];
         let usual = find_source(&devices).unwrap();
         assert_eq!(usual.speaker_id, "SoundStudio (VB-Audio Virtual Cable)");
-        let end = "CABLE Output (VB-Audio Virtual Cable)".to_owned();
+        let end = "SoundStudio (không phải micro) (VB-Audio Virtual Cable)".to_owned();
         assert_eq!(usual.capture, MusicCapture::Device(end));
         // Better than none.
         assert!(find_source(&devices[..2]).is_some());
