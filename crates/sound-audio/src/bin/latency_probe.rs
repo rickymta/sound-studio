@@ -32,7 +32,8 @@ latency-probe loopback [--seconds <n>]
 measure       plays 20 clicks and finds them in the microphone; put it next to the speaker
 pass          sends the microphone to the output, with --music also the sound from the cable
 cable-volume  checks whether VB-CABLE applies the volume of CABLE Input to the sound
-loopback      plays into CABLE Input and compares recording that speaker with CABLE Output
+loopback      plays into the speaker of SoundStudio, or else into CABLE Input, and records it; for
+              the cable CABLE Output is recorded beside it
 --shared      never take the output for this program alone
 --gain        level of the voice, -12 dB unless given; louder can make the speaker howl";
 
@@ -820,8 +821,14 @@ fn loopback(time: Duration) -> Result<(), Failure> {
     // The volume control lives on this thread, so COM has to stay up until the process ends.
     wasapi::initialize_mta().ok()?;
     let devices = list_devices()?;
-    let into = find_cable(&devices, DeviceKind::CableInput)?;
-    let from = find_cable(&devices, DeviceKind::CableOutput)?;
+    let own = devices.iter().find(|d| d.kind == DeviceKind::OwnSpeaker);
+    let (into, from) = match own {
+        Some(own) => (own, None),
+        None => (
+            find_cable(&devices, DeviceKind::CableInput)?,
+            Some(find_cable(&devices, DeviceKind::CableOutput)?),
+        ),
+    };
     let (errors, failed) = mpsc::channel();
     let check = || failed.try_recv().map_or(Ok(()), |e| Err(Failure::from(e)));
 
@@ -830,11 +837,17 @@ fn loopback(time: Duration) -> Result<(), Failure> {
     let speaker = open_loopback(&into.id, sink(0), reporter(&errors, "loopback"))?;
     describe("loopback", into, speaker.opened());
     let shared = OpenMode::SharedLowLatency;
-    let cable = open_capture(&from.id, shared, sink(1), reporter(&errors, "CABLE Output"))?;
-    describe("CABLE Output", from, cable.opened());
-    let rates = [speaker.opened().format.rate, cable.opened().format.rate];
-    if rates != [SAMPLE_RATE; 2] {
-        return Err(format!("both ends must run at {SAMPLE_RATE} Hz, not {rates:?}").into());
+    let mut streams = vec![("loopback", speaker)];
+    if let Some(from) = from {
+        let cable = open_capture(&from.id, shared, sink(1), reporter(&errors, "CABLE Output"))?;
+        describe("CABLE Output", from, cable.opened());
+        streams.push(("CABLE Output", cable));
+    }
+    for (name, stream) in &streams {
+        let rate = stream.opened().format.rate;
+        if rate != SAMPLE_RATE {
+            return Err(format!("{name} must run at {SAMPLE_RATE} Hz, not {rate}").into());
+        }
     }
     let volume = VolumeRestore::new(&into.id)?;
     volume.set(1.0)?;
@@ -849,11 +862,11 @@ fn loopback(time: Duration) -> Result<(), Failure> {
             click: click(),
             frame: 0,
         };
-        let report = reporter(&errors, "CABLE Input");
+        let report = reporter(&errors, "the player");
         open_render(&into.id, shared, Box::new(source), report).map(|stream| (stream, times))
     };
     let clear = || heard.iter().for_each(|h| *lock(h) = Heard::default());
-    let names = ["loopback", "CABLE Output"];
+    let names: Vec<_> = streams.iter().map(|(name, _)| *name).collect();
 
     let (player, times) = play()?;
     std::thread::sleep(Duration::from_millis(500) * (CLICKS as u32 + 2));
@@ -897,15 +910,18 @@ fn loopback(time: Duration) -> Result<(), Failure> {
         clear();
         std::thread::sleep(Duration::from_secs(1));
         check()?;
-        let [a, b] = [0, 1].map(|i| tone_level(&lock(&heard[i]).samples, SAMPLE_RATE));
-        println!("{what}: loopback {a:.4}, CABLE Output {b:.4}");
+        let each = names.iter().zip(&heard).map(|(name, heard)| {
+            let level = tone_level(&lock(heard).samples, SAMPLE_RATE);
+            format!("{name} {level:.4}")
+        });
+        println!("{what}: {}", each.collect::<Vec<_>>().join(", "));
         Ok(())
     };
     volume.set(0.5)?;
-    levels("CABLE Input at 50 %")?;
+    levels("at 50 %")?;
     volume.set(1.0)?;
     volume.mute()?;
-    levels("CABLE Input muted")?;
+    levels("muted")?;
     volume.set(1.0)?;
 
     drop(player);
