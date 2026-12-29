@@ -2,7 +2,9 @@
 //!
 //! `sound-guard --pid <n>` waits for that process to end first;
 //! `sound-guard --restore` acts at once. `sound-guard --unname-cable` is for the uninstaller:
-//! the cable gets its original name back. It shows no window.
+//! the cable gets its original name back. `sound-guard --leave-speaker` is for the setup of this
+//! app's own speaker: it ends with 0 when that is not, or no longer, the default speaker, and
+//! with 1 when SoundStudio is using it or the default cannot be changed. It shows no window.
 #![windows_subsystem = "windows"]
 
 use std::process::ExitCode;

@@ -8,7 +8,7 @@ pub mod router;
 pub mod runonce;
 pub mod state;
 
-pub use policy::{Endpoints, RouteRole, WindowsEndpoints};
+pub use policy::{Endpoints, OWN_SPEAKER, RouteRole, WindowsEndpoints};
 pub use router::{Restored, Router};
 pub use runonce::{arm_runonce, disarm_runonce};
 pub use state::{SavedRoute, state_file};

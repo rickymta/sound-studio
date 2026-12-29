@@ -132,14 +132,48 @@ impl<E: Endpoints> Router<E> {
         }
         // Without the lock the worst case is switching twice; not restoring is worse.
         let _lock = state::lock(&self.state_file).ok();
-        let restored = match state::load(&self.state_file)? {
+        self.restore_loaded(state::load(&self.state_file)?, keep)
+    }
+
+    fn restore_loaded(
+        &self,
+        saved: Loaded,
+        keep: impl Fn(&SavedRoute) -> bool,
+    ) -> Result<Restored, RouteError> {
+        let restored = match saved {
             Loaded::Missing => return Ok(Restored::NothingSaved),
-            Loaded::Corrupt => self.restore_unknown()?,
+            // The file is there but unusable: only get off the cable.
+            Loaded::Corrupt => self.leave_unsaved(|id| self.endpoints.is_cable(id))?,
             Loaded::Valid(route) if keep(&route) => return Ok(Restored::InUse),
             Loaded::Valid(route) => self.restore_saved(&route)?,
         };
         std::fs::remove_file(&self.state_file)?;
         Ok(restored)
+    }
+
+    /// Gets off this app's own speaker so that it can be removed, whatever put the default there.
+    /// Returns `false`, and changes nothing, while a running app plays through it.
+    pub fn leave_own_speaker(&self) -> Result<bool, RouteError> {
+        // As in `restore_unless`, no lock is no reason to give up.
+        let _lock = state::lock(&self.state_file).ok();
+        let is_own = |id: &str| self.endpoints.is_own_speaker(id);
+        let on_own = RouteRole::ALL
+            .into_iter()
+            .filter_map(|r| self.endpoints.default_render(r))
+            .any(|id| is_own(&id));
+        let saved = state::load(&self.state_file)?;
+        if let Loaded::Valid(route) = &saved
+            && (on_own || is_own(&route.cable))
+            && route.holder.is_some_and(guard::is_running)
+        {
+            return Ok(false);
+        }
+        if on_own {
+            self.restore_loaded(saved, |_| false)?;
+        }
+        // Nothing was saved, or our speaker itself was saved as the old one.
+        self.leave_unsaved(is_own)?;
+        Ok(true)
     }
 
     /// Whether the process that took the speaker is still running.
@@ -150,12 +184,15 @@ impl<E: Endpoints> Router<E> {
         )
     }
 
-    /// Whether both roles still play into the cable this app switched to.
+    /// Whether both roles still play into the cable this app switched to, or into another one:
+    /// Windows gives a cable a new id when its driver is replaced.
     pub fn is_ours(&self) -> bool {
         match state::load(&self.state_file) {
-            Ok(Loaded::Valid(route)) => RouteRole::ALL
-                .into_iter()
-                .all(|r| self.endpoints.default_render(r).as_ref() == Some(&route.cable)),
+            Ok(Loaded::Valid(route)) => RouteRole::ALL.into_iter().all(|r| {
+                self.endpoints
+                    .default_render(r)
+                    .is_some_and(|id| id == route.cable || self.endpoints.is_cable(&id))
+            }),
             _ => false,
         }
     }
@@ -227,14 +264,15 @@ impl<E: Endpoints> Router<E> {
                 RouteRole::Multimedia => &route.multimedia,
             };
             match self.endpoints.default_render(role) {
-                Some(id) if id == route.cable => {
+                // Already back: an earlier restore or take was cut short.
+                Some(id) if id == *original && id != route.cable => {}
+                // The cable has another id if its driver was replaced meanwhile.
+                Some(id) if id == route.cable || self.endpoints.is_cable(&id) => {
                     let candidates = [Some(original.clone()), Some(route.fallback.clone())];
-                    if let Err(error) = self.leave_cable(&route.cable, role, candidates) {
+                    if let Err(error) = self.leave_cable(&id, role, candidates) {
                         failure = Some(error);
                     }
                 }
-                // Already back: an earlier restore or take was cut short.
-                Some(id) if id == *original => {}
                 Some(_) => restored = Restored::UserChanged,
                 // Windows cannot tell right now; that is not a choice by the user.
                 None => failure = Some(RouteError::NoDefault),
@@ -244,24 +282,24 @@ impl<E: Endpoints> Router<E> {
             return Err(error);
         }
         // The speakers matter; a cable whose level cannot be set is no reason to fail.
-        let _ = self
-            .endpoints
-            .set_volume(&route.cable, route.cable_scalar, route.cable_mute);
+        if self.endpoints.exists(&route.cable) {
+            let _ = self
+                .endpoints
+                .set_volume(&route.cable, route.cable_scalar, route.cable_mute);
+        }
         Ok(restored)
     }
 
-    /// The state file is there but unusable: only get off the cable.
-    fn restore_unknown(&self) -> Result<Restored, RouteError> {
+    /// Moves every role that is on an `unwanted` speaker to a real one.
+    fn leave_unsaved(&self, unwanted: impl Fn(&str) -> bool) -> Result<Restored, RouteError> {
         let mut restored = Restored::NothingSaved;
         let mut failure = None;
         for role in RouteRole::ALL {
             match self.endpoints.default_render(role) {
-                Some(id) if self.endpoints.is_cable(&id) => {
-                    match self.leave_cable(&id, role, [None, None]) {
-                        Ok(()) => restored = Restored::Done,
-                        Err(error) => failure = Some(error),
-                    }
-                }
+                Some(id) if unwanted(&id) => match self.leave_cable(&id, role, [None, None]) {
+                    Ok(()) => restored = Restored::Done,
+                    Err(error) => failure = Some(error),
+                },
                 Some(_) => {}
                 None => failure = Some(RouteError::NoDefault),
             }
