@@ -1,1 +1,6 @@
-{ "bundle": { "externalBin": ["binaries/sound-guard"] } }
+{
+  "bundle": {
+    "externalBin": ["binaries/sound-guard"],
+    "resources": { "vb-cable/": "vb-cable/" }
+  }
+}

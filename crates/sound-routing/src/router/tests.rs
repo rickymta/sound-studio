@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::RouteRole::{Console, Multimedia};
-use crate::fake::{CABLE, Fake, OWN, OWN_REPLACED};
+use crate::fake::{CABLE, CABLE_16, CABLE_A, Fake, OWN, OWN_REPLACED};
 use crate::state::{Loaded, SavedRoute, load};
 
 struct Rig {
@@ -90,6 +90,38 @@ fn take_when_only_one_role_is_already_cable() {
     t.router.take(CABLE, "picked").unwrap();
     t.router.restore().unwrap();
     t.assert_defaults("picked", "headset");
+}
+
+#[test]
+fn another_silent_end_is_never_saved_as_the_old_speaker() {
+    for silent in [CABLE_16, OWN] {
+        let t = rig();
+        t.fake.choose(silent, Console);
+        t.router.take(CABLE, "picked").unwrap();
+        assert_eq!(t.saved().console, "picked");
+        t.router.restore().unwrap();
+        t.assert_defaults("picked", "headset");
+    }
+}
+
+#[test]
+fn a_second_cable_can_be_the_old_speaker() {
+    let t = rig();
+    t.fake.choose_both(CABLE_A);
+    t.router.take(CABLE, "picked").unwrap();
+    assert!(t.router.is_ours());
+    assert_eq!(t.router.restore().unwrap(), Restored::Done);
+    t.assert_defaults(CABLE_A, CABLE_A);
+}
+
+#[test]
+fn a_second_cable_is_a_choice_of_the_user() {
+    let t = rig();
+    t.router.take(CABLE, "picked").unwrap();
+    t.fake.choose_both(CABLE_A);
+    assert!(!t.router.is_ours());
+    assert_eq!(t.router.restore().unwrap(), Restored::UserChanged);
+    t.assert_defaults(CABLE_A, CABLE_A);
 }
 
 #[test]
@@ -416,9 +448,14 @@ fn leave_own_speaker_that_a_dead_app_took() {
 #[test]
 fn leave_own_speaker_that_was_saved_as_the_old_one() {
     let t = rig();
-    t.fake.choose(OWN, Console);
     t.router.take(CABLE, "picked").unwrap();
-    abandon(&t);
+    // As versions up to 0.0.3 did.
+    let route = SavedRoute {
+        console: OWN.into(),
+        holder: None,
+        ..t.saved()
+    };
+    crate::state::store(&t.file, &route).unwrap();
     t.fake.choose(OWN, Multimedia);
     assert!(t.router.leave_own_speaker().unwrap());
     t.assert_defaults("first", "headset");
@@ -523,14 +560,14 @@ fn user_changed_after_our_speaker_got_a_new_id() {
 }
 
 #[test]
-fn restore_keeps_a_cable_that_was_the_default_before() {
+fn restore_leaves_the_usual_cable_that_was_the_default_before() {
     let t = rig();
     t.fake.choose_both(CABLE);
     t.router.take(OWN, "picked").unwrap();
     // The switch was cut short before the second role.
     t.fake.choose(CABLE, Multimedia);
     assert_eq!(t.router.restore().unwrap(), Restored::Done);
-    t.assert_defaults(CABLE, CABLE);
+    t.assert_defaults("picked", "picked");
 }
 
 #[test]

@@ -4,5 +4,7 @@ node_modules
 *.tsbuildinfo
 /src-tauri/gen/schemas
 /src-tauri/binaries
+/src-tauri/vb-cable
+/src-tauri/vb-cable.zip
 /.claude/worktrees
 /drivers/speaker/out

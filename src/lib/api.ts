@@ -37,6 +37,7 @@ const tauriApi: Api = {
   renamePreset: (id, name) => invoke('rename_preset', { id, name }),
   deletePreset: (id) => invoke('delete_preset', { id }),
   openLink: (target) => invoke('open_link', { target }),
+  installCable: () => invoke('install_cable'),
   recordStart: () => invoke('record_start'),
   recordStop: () => invoke('record_stop'),
   onState: (listener) => subscribe<AppState>('state', listener),

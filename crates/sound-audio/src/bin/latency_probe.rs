@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use sound_audio::devices::{
-    AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, choose_output_mode, list_devices,
+    AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, choose_output_mode, has_16_channels,
+    list_devices,
 };
 use sound_audio::format::StreamFormat;
 use sound_audio::stream::{
@@ -617,7 +618,7 @@ fn run_until(
 fn find_cable(devices: &[DeviceInfo], kind: DeviceKind) -> Result<&DeviceInfo, String> {
     let of_kind = || devices.iter().filter(|d| d.kind == kind);
     of_kind()
-        .find(|d| !d.name.contains("16ch"))
+        .find(|d| !has_16_channels(&d.name))
         .or_else(|| of_kind().next())
         .ok_or_else(|| format!("no {kind:?} device; is VB-CABLE installed?"))
 }

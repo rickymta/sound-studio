@@ -15,13 +15,13 @@ use serde::Serialize;
 use sound_audio::devices::{DeviceInfo, DeviceKind, DeviceWatch, list_devices, watch_devices};
 use sound_audio::engine::{Meters, play_test_sound};
 use sound_dsp::params::{ParamStore, by_key};
-use sound_routing::WindowsEndpoints;
+use sound_routing::{CableError, WindowsEndpoints};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use background::WindowShown;
-use session::{AppState, Reply, Session, Take, describe};
+use session::{AppState, CableSetup, Reply, Session, Take, describe};
 use store::{Mode, Preset, PresetKind, Store};
 use system::{Power, RealAudio, RealRouting, SleepWatch, watch_sleep};
 
@@ -225,7 +225,6 @@ async fn record_stop(app: State<'_, App>, handle: AppHandle) -> Reply<Take> {
 async fn open_link(app: State<'_, App>, handle: AppHandle, target: String) -> Reply {
     let failed = |_| "Không mở được. Hãy thử lại.".to_owned();
     match target.as_str() {
-        "cable" => tauri_plugin_opener::open_url(CABLE_PAGE, None::<&str>).map_err(failed),
         "sound-settings" => {
             tauri_plugin_opener::open_url("ms-settings:sound", None::<&str>).map_err(failed)
         }
@@ -237,6 +236,47 @@ async fn open_link(app: State<'_, App>, handle: AppHandle, target: String) -> Re
         }
         _ => Err("Không có liên kết này.".into()),
     }
+}
+
+/// Runs the setup of VB-CABLE that the installer brought. A development build has none, and opens
+/// the page of VB-Audio instead.
+#[tauri::command]
+async fn install_cable(app: State<'_, App>, handle: AppHandle) -> Reply {
+    if !sound_routing::is_cable_bundled() {
+        return tauri_plugin_opener::open_url(CABLE_PAGE, None::<&str>)
+            .map_err(|_| "Không mở được. Hãy thử lại.".to_owned());
+    }
+    with_session(app.clone(), handle.clone(), Session::cable_setup_starts).await??;
+    // Without the session's lock: the user may take long to answer.
+    let result = tauri::async_runtime::spawn_blocking(sound_routing::install_cable).await;
+    let result = result.unwrap_or(Err(CableError::NotInstalled));
+    let ended = match result {
+        Ok(()) => CableSetup::Done,
+        Err(CableError::TurnedOff) => CableSetup::TurnedOff,
+        Err(_) => CableSetup::Idle,
+    };
+    with_session(app, handle, move |s| s.cable_setup_ended(ended)).await?;
+    match result {
+        // A notice tells what to do.
+        Err(CableError::TurnedOff) => Ok(()),
+        result => result.map_err(|e| describe_cable(&e)),
+    }
+}
+
+fn describe_cable(error: &CableError) -> String {
+    match error {
+        CableError::Refused => {
+            "Windows chưa được phép cài VB-CABLE. Hãy thử lại và chọn Yes khi Windows hỏi quyền."
+        }
+        CableError::NotOriginal(_) => {
+            "Bộ cài VB-CABLE đi kèm đã bị thay đổi nên không được chạy. Hãy cài lại SoundStudio, hoặc tải ở www.vb-cable.com."
+        }
+        CableError::TurnedOff => "VB-CABLE đang bị tắt trong Windows.",
+        CableError::NotBundled | CableError::NotStarted(_) | CableError::NotInstalled => {
+            "Chưa cài được VB-CABLE. Hãy khởi động lại máy rồi thử lại, hoặc tải ở www.vb-cable.com."
+        }
+    }
+    .to_owned()
 }
 
 #[tauri::command]
@@ -287,6 +327,16 @@ fn keep_ticking(app: App, handle: AppHandle) {
             app.tell(&handle, session);
         }
     });
+}
+
+/// Only names: without them everything works the same. The own speaker already has its own.
+fn name_devices() {
+    let own = |d: &DeviceInfo| d.kind == DeviceKind::OwnSpeaker;
+    let _ = if list_devices().is_ok_and(|devices| devices.iter().any(own)) {
+        WindowsEndpoints.unname_cable()
+    } else {
+        WindowsEndpoints.name_cable()
+    };
 }
 
 /// Kept for as long as the app runs.
@@ -351,7 +401,17 @@ pub fn run() {
             app.manage(shared.clone());
 
             let for_devices = shared.clone();
-            let devices = watch_devices(Box::new(move || for_devices.session().refresh_devices()));
+            let devices = watch_devices(Box::new(move || {
+                for_devices.session().refresh_devices();
+                // VB-CABLE may just have been installed, and its setup writes the names last,
+                // which Windows does not report.
+                thread::spawn(|| {
+                    for pause in [0, 5, 15] {
+                        thread::sleep(Duration::from_secs(pause));
+                        name_devices();
+                    }
+                });
+            }));
             let for_sleep = shared.clone();
             let sleep = watch_sleep(Box::new(move |power| match power {
                 Power::Sleeps => for_sleep.session().on_sleep(),
@@ -366,15 +426,7 @@ pub fn run() {
             let works = app.global_shortcut().register(keys).is_ok();
             shared.session().set_hotkey(works);
             background::add_tray_icon(app.handle())?;
-            // Only a name: without it everything works the same. The own speaker already has it.
-            thread::spawn(|| {
-                let own = |d: &DeviceInfo| d.kind == DeviceKind::OwnSpeaker;
-                if list_devices().is_ok_and(|devices| devices.iter().any(own)) {
-                    WindowsEndpoints.unname_cable()
-                } else {
-                    WindowsEndpoints.name_cable()
-                }
-            });
+            thread::spawn(name_devices);
             // The user wants music as soon as the app is open, whichever mode was used last.
             shared.session().listen_when_ready(Instant::now());
             if !background::asked_for(std::env::args()) {
@@ -408,6 +460,7 @@ pub fn run() {
             record_start,
             record_stop,
             open_link,
+            install_cable,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting SoundStudio")

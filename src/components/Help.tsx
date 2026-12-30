@@ -6,7 +6,7 @@ const TIPS = [
   ['Cần im ngay', 'Bấm phím tắt tiếng trên bàn phím: cả giọng lẫn nhạc đều im.'],
   [
     'Đang gọi Zoom hay app tương tự',
-    'Nếu app đó dùng CABLE Output làm micro, người bên kia sẽ nghe thấy nhạc.',
+    'Nếu app đó dùng SoundStudio Output làm micro, người bên kia sẽ nghe thấy nhạc.',
   ],
   [
     'Đóng cửa sổ',
@@ -15,6 +15,10 @@ const TIPS = [
   [
     'Nghe người bên cạnh',
     'Khi Nghe nhạc bằng tai nghe, bật Xuyên âm hoặc bấm Ctrl+Alt+X. Đừng dùng với loa ngoài vì sẽ hú.',
+  ],
+  [
+    'SoundStudio trong danh sách loa',
+    'Đó là VB-CABLE của VB-Audio (www.vb-cable.com), được đặt lại tên cho dễ nhận ra. VB-CABLE là donationware: dùng miễn phí, mọi ủng hộ cho tác giả đều được hoan nghênh.',
   ],
   ['Đổi tông', 'Nhạc trễ thêm một chút, nên hình trên YouTube có thể đi trước tiếng.'],
   ['Kéo quá tay', 'Nhấp đúp vào thanh để về mức ban đầu. Phím mũi tên chỉnh từng chút một.'],
