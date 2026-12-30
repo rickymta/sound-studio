@@ -49,7 +49,8 @@ export type ParamKey =
 /** Switches are 0 or 1. */
 export type Params = Record<ParamKey, number>;
 
-export type DeviceKind = 'normal' | 'cableInput' | 'cableOutput' | 'fxSound' | 'bluetooth';
+export type DeviceKind =
+  'normal' | 'cableInput' | 'cableOutput' | 'ownSpeaker' | 'fxSound' | 'bluetooth';
 export type Direction = 'capture' | 'render';
 
 export interface Device {
@@ -91,6 +92,13 @@ export interface RecordResult {
 
 export type Notice =
   | 'cableMissing'
+  /** Its setup runs, or waits for the user to allow it. */
+  | 'cableInstalling'
+  /** It was installed from here and wants a restart. */
+  | 'cableRestart'
+  /** It is installed, but turned off in Windows. */
+  | 'cableOff'
+  | 'cableUnneeded'
   | 'defaultTaken'
   | 'fxsoundRunning'
   | 'musicLost'
@@ -166,6 +174,7 @@ export interface AppState {
   ambient: Ambient;
   /** Estimated microphone to speaker delay; null when not running. */
   latencyMs: number | null;
+  /** There is something to take the music from: the own speaker or VB-CABLE. */
   cableInstalled: boolean;
   notices: Notice[];
   recording: Recording;
@@ -183,7 +192,7 @@ export interface Meters {
 }
 
 /** "recordings" opens the last take's folder, or the parent folder when there is none. */
-export type LinkTarget = 'cable' | 'sound-settings' | 'recordings';
+export type LinkTarget = 'sound-settings' | 'recordings';
 
 export type Unsubscribe = () => void;
 
@@ -217,6 +226,8 @@ export interface Api {
   renamePreset(id: string, name: string): Promise<void>;
   deletePreset(id: string): Promise<void>;
   openLink(target: LinkTarget): Promise<void>;
+  /** Resolves when VB-CABLE is there, which can take a minute. */
+  installCable(): Promise<void>;
   recordStart(): Promise<void>;
   recordStop(): Promise<RecordResult>;
   onState(listener: (state: AppState) => void): Unsubscribe;

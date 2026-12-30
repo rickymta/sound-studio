@@ -40,7 +40,8 @@ test('each function calls its own command with the agreed arguments', async () =
   await api.savePreset('Tên', 'music');
   await api.renamePreset('p', 'Tên');
   await api.deletePreset('p');
-  await api.openLink('cable');
+  await api.openLink('recordings');
+  await api.installCable();
   await api.recordStart();
   await api.recordStop();
   expect(calls).toEqual([
@@ -61,7 +62,8 @@ test('each function calls its own command with the agreed arguments', async () =
     ['save_preset', { name: 'Tên', kind: 'music' }],
     ['rename_preset', { id: 'p', name: 'Tên' }],
     ['delete_preset', { id: 'p' }],
-    ['open_link', { target: 'cable' }],
+    ['open_link', { target: 'recordings' }],
+    ['install_cable', {}],
     ['record_start', {}],
     ['record_stop', {}],
   ]);

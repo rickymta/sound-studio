@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::RouteRole::{Console, Multimedia};
-use crate::fake::{CABLE, Fake};
+use crate::fake::{CABLE, CABLE_16, CABLE_A, Fake, OWN, OWN_REPLACED};
 use crate::state::{Loaded, SavedRoute, load};
 
 struct Rig {
@@ -90,6 +90,38 @@ fn take_when_only_one_role_is_already_cable() {
     t.router.take(CABLE, "picked").unwrap();
     t.router.restore().unwrap();
     t.assert_defaults("picked", "headset");
+}
+
+#[test]
+fn another_silent_end_is_never_saved_as_the_old_speaker() {
+    for silent in [CABLE_16, OWN] {
+        let t = rig();
+        t.fake.choose(silent, Console);
+        t.router.take(CABLE, "picked").unwrap();
+        assert_eq!(t.saved().console, "picked");
+        t.router.restore().unwrap();
+        t.assert_defaults("picked", "headset");
+    }
+}
+
+#[test]
+fn a_second_cable_can_be_the_old_speaker() {
+    let t = rig();
+    t.fake.choose_both(CABLE_A);
+    t.router.take(CABLE, "picked").unwrap();
+    assert!(t.router.is_ours());
+    assert_eq!(t.router.restore().unwrap(), Restored::Done);
+    t.assert_defaults(CABLE_A, CABLE_A);
+}
+
+#[test]
+fn a_second_cable_is_a_choice_of_the_user() {
+    let t = rig();
+    t.router.take(CABLE, "picked").unwrap();
+    t.fake.choose_both(CABLE_A);
+    assert!(!t.router.is_ours());
+    assert_eq!(t.router.restore().unwrap(), Restored::UserChanged);
+    t.assert_defaults(CABLE_A, CABLE_A);
 }
 
 #[test]
@@ -372,6 +404,109 @@ fn is_ours_needs_both_roles() {
     assert!(!t.router.is_ours());
 }
 
+/// As if the app that took the speaker had died.
+fn abandon(t: &Rig) {
+    let route = SavedRoute {
+        holder: None,
+        ..t.saved()
+    };
+    crate::state::store(&t.file, &route).unwrap();
+}
+
+#[test]
+fn leave_own_speaker_without_state() {
+    let t = rig();
+    t.fake.choose(OWN, Console);
+    assert!(t.router.leave_own_speaker().unwrap());
+    t.assert_defaults("first", "headset");
+}
+
+#[test]
+fn leave_own_speaker_without_a_real_one_fails() {
+    let t = rig();
+    t.fake.choose_both(OWN);
+    t.fake.no_real_speaker();
+    assert!(matches!(
+        t.router.leave_own_speaker(),
+        Err(RouteError::NoSpeaker)
+    ));
+}
+
+#[test]
+fn leave_own_speaker_that_a_dead_app_took() {
+    for id in [OWN, OWN_REPLACED] {
+        let t = rig();
+        t.router.take(OWN, "picked").unwrap();
+        abandon(&t);
+        t.fake.choose_both(id);
+        assert!(t.router.leave_own_speaker().unwrap());
+        t.assert_defaults("desk", "headset");
+        assert!(!t.file.exists());
+    }
+}
+
+#[test]
+fn leave_own_speaker_that_was_saved_as_the_old_one() {
+    let t = rig();
+    t.router.take(CABLE, "picked").unwrap();
+    // As versions up to 0.0.3 did.
+    let route = SavedRoute {
+        console: OWN.into(),
+        holder: None,
+        ..t.saved()
+    };
+    crate::state::store(&t.file, &route).unwrap();
+    t.fake.choose(OWN, Multimedia);
+    assert!(t.router.leave_own_speaker().unwrap());
+    t.assert_defaults("first", "headset");
+}
+
+#[test]
+fn leave_own_speaker_with_corrupt_state() {
+    let t = rig();
+    t.write_state(b"{");
+    t.fake.choose_both(OWN);
+    assert!(t.router.leave_own_speaker().unwrap());
+    t.assert_defaults("first", "first");
+}
+
+#[test]
+fn leave_own_speaker_does_nothing_while_an_app_holds_it() {
+    let t = rig();
+    t.router.take(OWN, "picked").unwrap();
+    assert!(!t.router.leave_own_speaker().unwrap());
+    t.assert_defaults(OWN, OWN);
+    // The app still plays through it, whatever other programs use.
+    t.fake.choose_both("other");
+    assert!(!t.router.leave_own_speaker().unwrap());
+    // Its driver was replaced under the running app.
+    t.fake.choose_both(OWN_REPLACED);
+    assert!(!t.router.leave_own_speaker().unwrap());
+    t.assert_defaults(OWN_REPLACED, OWN_REPLACED);
+    assert!(t.file.exists());
+}
+
+#[test]
+fn leave_own_speaker_does_not_concern_the_cable() {
+    let t = rig();
+    t.router.take(CABLE, "picked").unwrap();
+    assert!(t.router.leave_own_speaker().unwrap());
+    abandon(&t);
+    assert!(t.router.leave_own_speaker().unwrap());
+    t.assert_defaults(CABLE, CABLE);
+    assert!(t.file.exists());
+}
+
+#[test]
+fn leave_own_speaker_cannot_tell_without_a_default() {
+    let t = rig();
+    t.fake.clear_defaults();
+    assert!(matches!(
+        t.router.leave_own_speaker(),
+        Err(RouteError::NoDefault)
+    ));
+}
+
 #[test]
 fn reclaim_keeps_original() {
     let t = rig();
@@ -388,4 +523,68 @@ fn reclaim_needs_a_take() {
     let t = rig();
     assert!(matches!(t.router.reclaim(), Err(RouteError::NotTaken)));
     t.assert_defaults("desk", "headset");
+}
+
+/// Our speaker was taken, then its driver was replaced and Windows gave it a new id.
+fn with_replaced_speaker() -> Rig {
+    let t = rig();
+    t.router.take(OWN, "picked").unwrap();
+    t.fake.set_volume(OWN, 0.9, true).unwrap();
+    t.fake.unplug(OWN);
+    t.fake.choose_both(OWN_REPLACED);
+    t
+}
+
+#[test]
+fn restore_leaves_our_speaker_under_its_new_id() {
+    let t = with_replaced_speaker();
+    assert_eq!(t.router.restore().unwrap(), Restored::Done);
+    t.assert_defaults("desk", "headset");
+    assert!(!t.file.exists());
+}
+
+#[test]
+fn saved_volume_is_not_put_on_a_device_that_is_gone() {
+    let t = with_replaced_speaker();
+    t.router.restore().unwrap();
+    assert_eq!(t.fake.volume(OWN), Some((0.9, true)));
+    assert_eq!(t.fake.volume(OWN_REPLACED), None);
+}
+
+#[test]
+fn user_changed_after_our_speaker_got_a_new_id() {
+    let t = with_replaced_speaker();
+    t.fake.choose_both("other");
+    assert_eq!(t.router.restore().unwrap(), Restored::UserChanged);
+    t.assert_defaults("other", "other");
+}
+
+#[test]
+fn restore_leaves_the_usual_cable_that_was_the_default_before() {
+    let t = rig();
+    t.fake.choose_both(CABLE);
+    t.router.take(OWN, "picked").unwrap();
+    // The switch was cut short before the second role.
+    t.fake.choose(CABLE, Multimedia);
+    assert_eq!(t.router.restore().unwrap(), Restored::Done);
+    t.assert_defaults("picked", "picked");
+}
+
+#[test]
+fn restore_leaves_a_cable_that_was_saved_as_the_old_speaker() {
+    let t = rig();
+    t.fake.choose_both(OWN);
+    t.router.take(CABLE, "picked").unwrap();
+    // The app died, and the next one switched to the other cable.
+    t.router.take(OWN, "picked").unwrap();
+    assert_eq!(t.router.restore().unwrap(), Restored::Done);
+    t.assert_defaults("picked", "picked");
+}
+
+#[test]
+fn our_speaker_is_still_ours_under_its_new_id() {
+    let t = with_replaced_speaker();
+    assert!(t.router.is_ours());
+    t.fake.choose("other", Multimedia);
+    assert!(!t.router.is_ours());
 }

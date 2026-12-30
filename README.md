@@ -26,9 +26,10 @@ Miễn phí, mã nguồn mở, không quảng cáo, không cần tài khoản, k
 
 ## Có gì mới
 
-Bản **v0.0.3**:
+Bản **v0.0.4**:
 
-- **Xuyên âm** khi Nghe nhạc: nghe người bên cạnh qua một hoặc nhiều micro mà không tháo tai nghe. Nhạc tự nhỏ lại khi có người nói. Bật tắt bằng **Ctrl+Alt+X**. Xem [cách dùng](#xuyên-âm).
+- **Kèm sẵn VB-CABLE** nguyên gốc của VB-Audio: máy chưa có thì bộ cài hỏi để cài luôn, không phải tải thêm. Xem [cài đặt](#cài-đặt).
+- **Tên dễ nhận ra:** trong danh sách micro của Windows, CABLE Output nay hiện là **SoundStudio Output**.
 
 Các bản trước: xem [CHANGELOG.md](CHANGELOG.md).
 
@@ -36,15 +37,19 @@ Các bản trước: xem [CHANGELOG.md](CHANGELOG.md).
 
 Cần Windows 10 hoặc 11, bản 64-bit.
 
-1. Cài [VB-CABLE](https://vb-audio.com/Cable/) rồi **khởi động lại máy**. Đây là "sợi dây ảo" đưa tiếng của các app khác vào SoundStudio. VB-CABLE là phần mềm riêng của VB-Audio; SoundStudio không kèm và không tự cài.
-2. Tải `SoundStudio_x.y.z_windows-x64-setup.exe` ở trang [Releases](https://github.com/rickymta/sound-studio/releases) và chạy.
+1. Tải `SoundStudio_x.y.z_windows-x64-setup.exe` ở trang [Releases](https://github.com/rickymta/sound-studio/releases) và chạy.
+2. Máy chưa có **VB-CABLE** thì bộ cài hỏi để cài luôn, không phải tải thêm. Bấm **Yes**, đồng ý khi Windows hỏi quyền quản trị, rồi **khởi động lại máy**. Nếu đã có VB-CABLE, bộ cài không đụng tới. Bỏ qua bước này thì SoundStudio vẫn được cài; khi cần, mở app và bấm **Cài VB-CABLE**.
 3. Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Bấm **More info → Run anyway** nếu bạn tải từ đúng trang trên. Muốn chắc hơn, so mã SHA-256 với `SHA256SUMS.txt` đi kèm bản phát hành:
 
    ```powershell
-   Get-FileHash .\SoundStudio_0.0.3_windows-x64-setup.exe
+   Get-FileHash .\SoundStudio_0.0.4_windows-x64-setup.exe
    ```
 
 4. Nếu đang dùng **FxSound**, hãy thoát hẳn và tắt mục tự mở cùng Windows của nó. Hai app sẽ giành nhau loa mặc định.
+
+VB-CABLE là "sợi dây ảo" đưa tiếng của các app khác vào SoundStudio. Đây là phần mềm riêng của VB-Audio ([www.vb-cable.com](https://www.vb-cable.com)), được kèm nguyên gốc theo [điều khoản phân phối](https://vb-audio.com/Services/licensing.htm) của họ. VB-CABLE là **donationware**: dùng miễn phí, mọi ủng hộ cho [tác giả](https://vb-audio.com/Cable/) đều được hoan nghênh (*VB-CABLE is a donationware, all participations are welcome*). Triển khai trong công ty, cơ quan hay tổ chức, nơi người dùng không tự nhận ra hoặc ủng hộ VB-CABLE được, thì phải mua giấy phép của VB-Audio.
+
+Gỡ SoundStudio thì VB-CABLE vẫn ở lại, vì chương trình khác có thể đang dùng. Không cần nữa thì gỡ riêng trong Cài đặt Windows → Ứng dụng.
 
 ## Bắt đầu nhanh
 
@@ -53,7 +58,16 @@ Cần Windows 10 hoặc 11, bản 64-bit.
 3. Mở nhạc ở app bất kỳ.
 4. Muốn hát, bấm **Hát** rồi chọn **Micro**.
 
-Khi bật tiếng, app chuyển loa mặc định của Windows sang **SoundStudio (VB-Audio Virtual Cable)**. Đây chính là CABLE Input của VB-CABLE, được app đặt lại tên cho dễ nhận ra. Gỡ app thì tên cũ trở lại, còn tên do bạn tự đặt thì app không đụng tới. Khi tắt tiếng hoặc thoát, app trả lại loa cũ.
+Khi bật tiếng, app chuyển loa mặc định của Windows sang **SoundStudio (VB-Audio Virtual Cable)**. Để dễ nhận ra, app đặt lại tên hai đầu của VB-CABLE:
+
+| Danh sách của Windows | Tên của VB-CABLE | Tên bạn thấy |
+| --- | --- | --- |
+| Loa (đầu ra) | CABLE Input | **SoundStudio** (VB-Audio Virtual Cable) |
+| Micro (đầu vào) | CABLE Output | **SoundStudio Output** (VB-Audio Virtual Cable) |
+
+**SoundStudio Output** không phải micro thật: khi SoundStudio đang bật, người nghe qua nó sẽ nghe thấy nhạc. Chỉ chọn nó làm micro khi DeckStudio bảo vậy.
+
+Gỡ app thì tên cũ trở lại, còn tên do bạn tự đặt thì app không đụng tới. Khi tắt tiếng hoặc thoát, app trả lại loa cũ.
 
 ## Âm lượng
 
@@ -92,7 +106,7 @@ Nghe tiếng xung quanh qua micro mà không cần tháo tai nghe. Chỉ có khi
 - Tiếng xung quanh không vào file thu âm. Zoom, Zalo vẫn dùng được cùng micro đó.
 - Đổi loa, chuyển sang Hát, tắt tiếng, máy ngủ hoặc mở lại app thì xuyên âm tự tắt. Micro không bao giờ tự mở.
 - Micro Bluetooth không có trong danh sách, vì mở nó sẽ làm nhạc trong tai nghe xuống chất lượng cuộc gọi.
-- **Dùng điện thoại làm micro:** cần [DeckStudio](https://github.com/rickymta/deck-studio) bản sau v0.0.6 (chưa phát hành). Bật micro điện thoại trong DeckStudio rồi chọn **Điện thoại** ở đây. Khi đang chọn, app khác không dùng được micro điện thoại đó.
+- **Dùng điện thoại làm micro:** cần [DeckStudio](https://github.com/rickymta/deck-studio) từ v0.0.7. Bật micro điện thoại trong DeckStudio rồi chọn **Điện thoại** ở đây. Khi đang chọn, app khác không dùng được micro điện thoại đó.
 
 **Âm lượng nhạc** và **Mạnh mẽ** được nhớ riêng cho Nghe nhạc và Hát, để khi hát nhạc không át giọng.
 
@@ -158,9 +172,9 @@ Khi có việc cần để ý, app hiện thông báo ở góc phải dưới, n
 ## Cách hoạt động
 
 ```text
-YouTube, Spotify, game…  →  SoundStudio (CABLE Input)  →  CABLE Output  →  hiệu ứng nhạc ─┐
-                                                                            ├→  trộn  →  chặn đỉnh  →  loa bạn chọn
-Micro (Hát, Xuyên âm)    ────────────────────────────────→  hiệu ứng giọng ─┘
+YouTube, Spotify, game…  →  SoundStudio (VB-CABLE)  →  hiệu ứng nhạc  ─┐
+                                                                       ├→  trộn  →  chặn đỉnh  →  loa bạn chọn
+Micro (Hát, Xuyên âm)    ───────────────────────────→  hiệu ứng giọng ─┘
 ```
 
 Khi tiếng đang bật, một chương trình nhỏ tên `sound-guard` chạy kèm. Nếu app bị tắt đột ngột, nó trả lại loa mặc định ngay. Nếu mất điện, nó làm việc đó ở lần đăng nhập kế tiếp.
@@ -179,9 +193,9 @@ Cài đặt và mẫu nằm ở `%APPDATA%\SoundStudio`. App không có phần n
 
 **Đèn Giọng không nhảy.** Kiểm tra nút tắt tiếng trên micro, và mục Cài đặt Windows → Quyền riêng tư → Micro.
 
-**App khác bỗng không ra tiếng khi đang hát.** App đang giữ riêng loa nên chỉ tiếng đi qua CABLE mới nghe được. Bật **Luôn dùng chung loa** nếu cần cả hai.
+**App khác bỗng không ra tiếng khi đang hát.** App đang giữ riêng loa nên chỉ tiếng đi qua SoundStudio mới nghe được. Bật **Luôn dùng chung loa** nếu cần cả hai.
 
-**Đang gọi Zoom mà người bên kia nghe thấy nhạc.** App gọi đang dùng CABLE Output làm micro. Hãy chọn micro thật.
+**Đang gọi Zoom mà người bên kia nghe thấy nhạc.** App gọi đang dùng **SoundStudio Output** làm micro. Hãy chọn micro thật.
 
 ## Giới hạn đã biết
 
@@ -200,7 +214,7 @@ Cần Rust 1.90 trở lên, Node.js, pnpm 9 và bộ công cụ C++ của Visual
 ```powershell
 pnpm install
 pnpm app:dev      # chạy app
-pnpm app:build    # tạo bộ cài trong target/release/bundle/nsis
+pnpm app:build    # tạo bộ cài trong target/release/bundle/nsis; lần đầu tải VB-CABLE (1,3 MB) từ vb-audio.com
 pnpm dev          # chỉ giao diện, trong trình duyệt, dữ liệu giả, không phát tiếng
 ```
 
@@ -227,6 +241,6 @@ Tài liệu thiết kế trong `docs/superpowers` và `docs/ban-giao` được v
 
 ## Giấy phép
 
-[MIT](LICENSE) © 2026 SoundStudio contributors. Phần đổi tông dùng [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) và Signalsmith Linear, cũng theo MIT; xem [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[MIT](LICENSE) © 2026 SoundStudio contributors. Phần đổi tông dùng [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) và Signalsmith Linear, cũng theo MIT; xem [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Bộ cài kèm VB-CABLE nguyên gốc của VB-Audio; VB-CABLE không theo giấy phép MIT.
 
 SoundStudio không liên quan đến FxSound hay VB-Audio.

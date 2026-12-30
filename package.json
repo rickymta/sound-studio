@@ -1,7 +1,7 @@
 {
   "name": "sound-studio",
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.4",
   "type": "module",
   "packageManager": "pnpm@9.15.0",
   "scripts": {
@@ -13,7 +13,7 @@
     "test": "vitest run",
     "tauri": "tauri",
     "app:dev": "tauri dev",
-    "app:build": "node scripts/bundle-guard.mjs && tauri build --config src-tauri/tauri.bundle.conf.json"
+    "app:build": "node scripts/bundle-guard.mjs && node scripts/bundle-cable.mjs && tauri build --config src-tauri/tauri.bundle.conf.json"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",

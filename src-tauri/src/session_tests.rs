@@ -158,7 +158,6 @@ impl Routing for FakeRouting {
         }
     }
     fn take(&mut self, cable: &str, fallback: &str) -> Result<(), TakeError> {
-        assert_eq!(cable, "cable-in");
         let mut world = self.0.lock().unwrap();
         if world.no_guard {
             return Err(TakeError::NoGuard);
@@ -167,7 +166,11 @@ impl Routing for FakeRouting {
             return Err(TakeError::Refused);
         }
         world.taken = true;
-        world.log.push(format!("take {fallback}"));
+        let with = match cable {
+            "cable-in" => String::new(),
+            other => format!(" with {other}"),
+        };
+        world.log.push(format!("take {fallback}{with}"));
         Ok(())
     }
     fn restore(&mut self) -> Result<(), String> {
@@ -554,6 +557,107 @@ fn there_is_only_one_volume() {
     assert_eq!(rig.volume("speakers"), 0.25);
 }
 
+#[test]
+fn installing_the_cable_is_shown_and_runs_once() {
+    let without_cable: Vec<_> = devices()
+        .into_iter()
+        .filter(|d| !d.id.starts_with("cable"))
+        .collect();
+    let mut rig = rig_with(without_cable, tempfile::tempdir().unwrap());
+    let shown = |rig: &Rig| {
+        [
+            Notice::CableMissing,
+            Notice::CableInstalling,
+            Notice::CableRestart,
+            Notice::CableOff,
+        ]
+        .map(|n| rig.has(n))
+    };
+    assert_eq!(shown(&rig), [true, false, false, false]);
+    rig.session.cable_setup_starts().unwrap();
+    assert_eq!(shown(&rig), [false, true, false, false]);
+    assert!(rig.session.cable_setup_starts().is_err());
+    rig.session.cable_setup_ended(CableSetup::Idle);
+    assert_eq!(shown(&rig), [true, false, false, false]);
+    rig.session.cable_setup_starts().unwrap();
+    rig.session.cable_setup_ended(CableSetup::TurnedOff);
+    assert_eq!(shown(&rig), [false, false, false, true]);
+    rig.session.cable_setup_starts().unwrap();
+    rig.session.cable_setup_ended(CableSetup::Done);
+    assert!(rig.has(Notice::CableRestart) && !rig.has(Notice::CableInstalling));
+}
+
+/// The setup gives the default speaker back at its end, so sound must not take it meanwhile.
+#[test]
+fn sound_stays_off_while_the_cable_is_installed() {
+    let mut rig = rig();
+    let now = Instant::now();
+    rig.session.listen_when_ready(now);
+    rig.session.cable_setup_starts().unwrap();
+    rig.session.tick(now + Duration::from_secs(1));
+    assert!(rig.session.start().is_err());
+    assert!(!rig.session.state().running);
+    rig.session.cable_setup_ended(CableSetup::Done);
+    rig.session.tick(now + Duration::from_secs(3));
+    assert!(!rig.session.state().running, "a restart comes first");
+    rig.session.start().unwrap();
+}
+
+#[test]
+fn a_cable_beside_the_own_speaker_is_not_needed() {
+    let own = device("own", Direction::Render, DeviceKind::OwnSpeaker);
+    let without_cable = devices()
+        .into_iter()
+        .filter(|d| !d.id.starts_with("cable"))
+        .chain([own.clone()])
+        .collect();
+    let both = devices().into_iter().chain([own]).collect();
+    for (devices, unneeded) in [(devices(), false), (without_cable, false), (both, true)] {
+        let rig = rig_with(devices, tempfile::tempdir().unwrap());
+        assert_eq!(rig.has(Notice::CableUnneeded), unneeded);
+        assert!(!rig.has(Notice::CableMissing));
+        assert!(rig.session.state().cable_installed);
+    }
+}
+
+/// Installing the own speaker while sound is on must not send the keys to the wrong device.
+#[test]
+fn the_source_of_the_music_stays_while_sound_is_on() {
+    let mut devices = devices();
+    devices.push(device("own", Direction::Render, DeviceKind::OwnSpeaker));
+    let mut rig = rig_with(devices, tempfile::tempdir().unwrap());
+    rig.session.select_mic("mic").unwrap();
+    rig.session.select_output("speakers").unwrap();
+    rig.world.lock().unwrap().unplugged = vec!["own"];
+    rig.set_volume("own", 1.0, false);
+    rig.session.start().unwrap();
+
+    rig.world.lock().unwrap().unplugged.clear();
+    rig.session.refresh_devices();
+    rig.set_volume("cable-in", 0.7, false);
+    rig.session.tick(Instant::now());
+    assert_eq!((rig.volume("speakers"), rig.volume("own")), (0.7, 1.0));
+
+    rig.session.stop();
+    rig.log();
+    rig.session.start().unwrap();
+    assert_eq!(
+        rig.log(),
+        ["start speakers", "take speakers with own", "play"]
+    );
+    rig.set_volume("own", 0.4, false);
+    rig.session.tick(Instant::now());
+    assert_eq!((rig.volume("speakers"), rig.volume("cable-in")), (0.4, 0.7));
+
+    // Gone while sound is on: the keys do not move to the cable.
+    rig.world.lock().unwrap().unplugged = vec!["own"];
+    rig.world.lock().unwrap().levels.remove("own");
+    rig.session.refresh_devices();
+    rig.set_volume("cable-in", 0.9, false);
+    rig.session.tick(Instant::now());
+    assert_eq!(rig.volume("speakers"), 0.4);
+}
+
 /// The cable usually stands at 100 %; at that level a headset can hurt.
 #[test]
 fn the_level_of_the_cable_never_jumps_to_the_output() {
@@ -591,6 +695,8 @@ fn forbidden_devices_are_refused() {
     let mut rig = rig();
     assert!(rig.session.select_output("cable-in").is_err());
     assert!(rig.session.select_output("fx").is_err());
+    let own = describe(&AudioError::Forbidden(DeviceKind::OwnSpeaker));
+    assert!(own.contains("loa SoundStudio"), "{own}");
     assert!(rig.session.select_output("mic").is_err());
     assert!(rig.session.select_mic("cable-out").is_err());
     assert!(rig.session.select_output("gone").is_err());

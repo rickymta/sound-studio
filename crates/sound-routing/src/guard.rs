@@ -18,6 +18,8 @@ pub enum Command {
     Watch(u32),
     /// Give the speaker back now.
     Restore,
+    /// Get off this app's own speaker, before its driver is removed or replaced.
+    LeaveSpeaker,
 }
 
 impl Command {
@@ -27,17 +29,18 @@ impl Command {
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["--pid", pid] => pid.parse().ok().map(Self::Watch),
             ["--restore"] => Some(Self::Restore),
+            ["--leave-speaker"] => Some(Self::LeaveSpeaker),
             _ => None,
         }
     }
 }
 
 /// Tries up to `tries` times, as the audio service may not be ready at sign-in.
-/// Returns whether the speaker is back. `disarm` runs only then, so that after a
-/// failure the next sign-in tries again.
+/// Returns whether the speaker is back. `disarm` runs only then, and only for `Watch`, so
+/// that after a failure the next sign-in tries again.
 ///
 /// `Restore` leaves a speaker alone that a running app holds: an app that starts with Windows
-/// may be faster than this program.
+/// may be faster than this program. `LeaveSpeaker` does so too, but then returns `false` at once.
 pub fn run<E: Endpoints>(
     command: &Command,
     router: &Router<E>,
@@ -52,16 +55,17 @@ pub fn run<E: Endpoints>(
         if attempt > 0 {
             std::thread::sleep(pause);
         }
-        let restored = match command {
-            Command::Watch(_) => router.restore(),
-            Command::Restore => router.restore_abandoned(),
+        let result = match command {
+            Command::Watch(_) => router.restore().map(|_| true),
+            Command::Restore => router.restore_abandoned().map(|_| true),
+            Command::LeaveSpeaker => router.leave_own_speaker(),
         };
-        if restored.is_ok() {
+        if let Ok(done) = result {
             if matches!(command, Command::Watch(_)) {
                 // A value left behind only makes the next sign-in find nothing to do.
                 let _ = disarm();
             }
-            return true;
+            return done;
         }
     }
     false
@@ -124,7 +128,7 @@ mod tests {
 
     use super::*;
     use crate::RouteRole::Console;
-    use crate::fake::{CABLE, Fake};
+    use crate::fake::{CABLE, Fake, OWN};
 
     fn parse(args: &[&str]) -> Option<Command> {
         Command::parse(args.iter().map(|a| a.to_string()))
@@ -143,11 +147,13 @@ mod tests {
     fn arguments() {
         assert_eq!(parse(&["--pid", "42"]), Some(Command::Watch(42)));
         assert_eq!(parse(&["--restore"]), Some(Command::Restore));
+        assert_eq!(parse(&["--leave-speaker"]), Some(Command::LeaveSpeaker));
         for bad in [
             &[][..],
             &["--pid"],
             &["--pid", "x"],
             &["--restore", "x"],
+            &["--leave-speaker", "x"],
             &["--help"],
         ] {
             assert_eq!(parse(bad), None, "{bad:?}");
@@ -232,6 +238,24 @@ mod tests {
         // Same id, but another process.
         change_holder(&router, |h| h.started -= 1);
         assert!(!router.is_held() && restore());
+        assert_eq!(fake.defaults()[0].as_deref(), Some("desk"));
+    }
+
+    #[test]
+    fn leave_speaker_fails_at_once_while_an_app_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        let router = Router::new(fake.clone(), dir.path().join("route.json"));
+        router.take(OWN, "picked").unwrap();
+        let leave = || {
+            let disarm = || panic!("the running app still needs the entry");
+            // Trying again would wait for much longer than the test may take.
+            run(&Command::LeaveSpeaker, &router, disarm, 2, Duration::MAX)
+        };
+        assert!(!leave());
+        assert_eq!(fake.defaults(), [Some(OWN.into()), Some(OWN.into())]);
+        change_holder(&router, |h| h.started -= 1);
+        assert!(leave());
         assert_eq!(fake.defaults()[0].as_deref(), Some("desk"));
     }
 

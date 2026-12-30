@@ -2,19 +2,20 @@
 
 use std::f32::consts::TAU;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use sound_audio::devices::{
-    AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, choose_output_mode, list_devices,
+    AudioError, DeviceInfo, DeviceKind, Direction, OpenMode, choose_output_mode, has_16_channels,
+    list_devices,
 };
 use sound_audio::format::StreamFormat;
 use sound_audio::stream::{
     CaptureSink, ErrorCallback, MAX_FILL_FRAMES, Opened, RenderSource, StreamHandle, open_capture,
-    open_render,
+    open_loopback, open_render,
 };
 use sound_dsp::SAMPLE_RATE;
 use sound_dsp::drift::{DriftResampler, FrameSource, PullStatus};
@@ -26,11 +27,14 @@ latency-probe list
 latency-probe measure --mic <name> --out <name> [--shared]
 latency-probe pass --mic <name> --out <name> [--shared] [--music] [--seconds <n>] [--gain <dB>]
 latency-probe cable-volume
+latency-probe loopback [--seconds <n>]
 
 <name> is any part of a device's name, or its id from `list`.
 measure       plays 20 clicks and finds them in the microphone; put it next to the speaker
 pass          sends the microphone to the output, with --music also the sound from the cable
 cable-volume  checks whether VB-CABLE applies the volume of CABLE Input to the sound
+loopback      plays into the speaker of SoundStudio, or else into CABLE Input, and records it; for
+              the cable CABLE Output is recorded beside it
 --shared      never take the output for this program alone
 --gain        level of the voice, -12 dB unless given; louder can make the speaker howl";
 
@@ -59,6 +63,9 @@ enum Command {
         gain_db: f32,
     },
     CableVolume,
+    Loopback {
+        seconds: u64,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,6 +81,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut music, mut seconds, mut gain_db) = (false, None, -12.0);
     let routed = matches!(command.as_str(), "measure" | "pass");
     let passing = command == "pass";
+    let timed = passing || command == "loopback";
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         let not_a_number = |_| format!("{flag} needs a number");
@@ -82,7 +90,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--out" if routed => out = Some(value()?),
             "--shared" if routed => shared = true,
             "--music" if passing => music = true,
-            "--seconds" if passing => {
+            "--seconds" if timed => {
                 seconds = Some(value()?.parse().map_err(|_| not_a_number(()))?);
             }
             "--gain" if passing => gain_db = value()?.parse().map_err(|_| not_a_number(()))?,
@@ -99,6 +107,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     match command.as_str() {
         "list" => Ok(Command::List),
         "cable-volume" => Ok(Command::CableVolume),
+        "loopback" => Ok(Command::Loopback {
+            seconds: seconds.unwrap_or(30),
+        }),
         "measure" => Ok(Command::Measure(route()?)),
         "pass" => Ok(Command::Pass {
             route: route()?,
@@ -607,7 +618,7 @@ fn run_until(
 fn find_cable(devices: &[DeviceInfo], kind: DeviceKind) -> Result<&DeviceInfo, String> {
     let of_kind = || devices.iter().filter(|d| d.kind == kind);
     of_kind()
-        .find(|d| !d.name.contains("16ch"))
+        .find(|d| !has_16_channels(&d.name))
         .or_else(|| of_kind().next())
         .ok_or_else(|| format!("no {kind:?} device; is VB-CABLE installed?"))
 }
@@ -642,6 +653,13 @@ impl VolumeRestore {
                 .SetMasterVolumeLevelScalar(level, std::ptr::null())?;
             self.volume.GetMasterVolumeLevel()
         }
+    }
+}
+
+impl VolumeRestore {
+    fn mute(&self) -> windows::core::Result<()> {
+        // SAFETY: as in `set`.
+        unsafe { self.volume.SetMute(true, std::ptr::null()) }
     }
 }
 
@@ -713,6 +731,207 @@ fn cable_volume() -> Result<(), Failure> {
     Ok(())
 }
 
+/// What a device recorded, and when each piece of it arrived.
+#[derive(Default)]
+struct Heard {
+    samples: Vec<f32>,
+    /// Where a piece begins in `samples`.
+    pieces: Vec<(usize, Instant)>,
+}
+
+impl Heard {
+    fn add(&mut self, piece: impl Iterator<Item = f32>, at: Instant) {
+        self.pieces.push((self.samples.len(), at));
+        self.samples.extend(piece);
+    }
+
+    /// How long after `sent` the program had the beginning of the click.
+    fn delay(&self, sent: Instant) -> Option<Duration> {
+        let within = Duration::from_secs(1) * INTERVAL as u32 / SAMPLE_RATE;
+        let first = self.pieces.partition_point(|(_, at)| *at < sent);
+        let end = self.pieces.partition_point(|(_, at)| *at < sent + within);
+        let from = self.pieces.get(first)?.0;
+        let to = self.pieces.get(end).map_or(self.samples.len(), |p| p.0);
+        let at = from + find_offset(&self.samples[from..to], &click())?;
+        let piece = self.pieces.partition_point(|(begin, _)| *begin <= at) - 1;
+        Some(self.pieces[piece].1 - sent)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct HeardSink(Arc<Mutex<Heard>>);
+
+impl CaptureSink for HeardSink {
+    fn on_frames(&mut self, interleaved: &[f32], fmt: &StreamFormat) {
+        let now = Instant::now();
+        let left = interleaved.iter().step_by(usize::from(fmt.channels));
+        lock(&self.0).add(left.copied(), now);
+    }
+}
+
+/// The tone, or clicks whose times it notes.
+struct TestSource {
+    tone: Arc<AtomicBool>,
+    sent: Sender<Instant>,
+    sine: ToneSource,
+    click: [f32; CLICK_FRAMES],
+    frame: usize,
+}
+
+impl RenderSource for TestSource {
+    fn fill(&mut self, stereo: &mut [f32]) {
+        if self.tone.load(Ordering::Relaxed) {
+            return self.sine.fill(stereo);
+        }
+        let now = Instant::now();
+        for frame in stereo.as_chunks_mut::<2>().0 {
+            let at = self.frame % INTERVAL;
+            if at == 0 {
+                let _ = self.sent.send(now);
+            }
+            *frame = [self.click.get(at).map_or(0.0, |x| x * CLICK_LEVEL); 2];
+            self.frame += 1;
+        }
+    }
+}
+
+/// Places where a recording of the test tone does not go on as a sine does.
+fn breaks(signal: &[f32], rate: u32) -> usize {
+    let next = 2.0 * (f64::from(TONE_HZ) * std::f64::consts::TAU / f64::from(rate)).cos();
+    // One place disturbs several samples, and a gap has two ends.
+    let apart = rate as usize / 50;
+    let mut count = 0;
+    let mut last = None;
+    for (i, x) in signal.windows(3).enumerate() {
+        let [a, b, c] = [x[0], x[1], x[2]].map(f64::from);
+        if (c - (next * b - a)).abs() > f64::from(TONE_LEVEL) / 50.0 {
+            if last.is_none_or(|l| i - l > apart) {
+                count += 1;
+            }
+            last = Some(i);
+        }
+    }
+    count
+}
+
+fn loopback(time: Duration) -> Result<(), Failure> {
+    const SETTLE: Duration = Duration::from_millis(500);
+    // The volume control lives on this thread, so COM has to stay up until the process ends.
+    wasapi::initialize_mta().ok()?;
+    let devices = list_devices()?;
+    let own = devices.iter().find(|d| d.kind == DeviceKind::OwnSpeaker);
+    let (into, from) = match own {
+        Some(own) => (own, None),
+        None => (
+            find_cable(&devices, DeviceKind::CableInput)?,
+            Some(find_cable(&devices, DeviceKind::CableOutput)?),
+        ),
+    };
+    let (errors, failed) = mpsc::channel();
+    let check = || failed.try_recv().map_or(Ok(()), |e| Err(Failure::from(e)));
+
+    let heard: [Arc<Mutex<Heard>>; 2] = Default::default();
+    let sink = |i: usize| Box::new(HeardSink(heard[i].clone()));
+    let speaker = open_loopback(&into.id, sink(0), reporter(&errors, "loopback"))?;
+    describe("loopback", into, speaker.opened());
+    let shared = OpenMode::SharedLowLatency;
+    let mut streams = vec![("loopback", speaker)];
+    if let Some(from) = from {
+        let cable = open_capture(&from.id, shared, sink(1), reporter(&errors, "CABLE Output"))?;
+        describe("CABLE Output", from, cable.opened());
+        streams.push(("CABLE Output", cable));
+    }
+    for (name, stream) in &streams {
+        let rate = stream.opened().format.rate;
+        if rate != SAMPLE_RATE {
+            return Err(format!("{name} must run at {SAMPLE_RATE} Hz, not {rate}").into());
+        }
+    }
+    let volume = VolumeRestore::new(&into.id)?;
+    volume.set(1.0)?;
+
+    let tone = Arc::new(AtomicBool::new(false));
+    let play = || {
+        let (sent, times) = mpsc::channel();
+        let source = TestSource {
+            tone: tone.clone(),
+            sent,
+            sine: ToneSource { phase: 0.0 },
+            click: click(),
+            frame: 0,
+        };
+        let report = reporter(&errors, "the player");
+        open_render(&into.id, shared, Box::new(source), report).map(|stream| (stream, times))
+    };
+    let clear = || heard.iter().for_each(|h| *lock(h) = Heard::default());
+    let names: Vec<_> = streams.iter().map(|(name, _)| *name).collect();
+
+    let (player, times) = play()?;
+    std::thread::sleep(Duration::from_millis(500) * (CLICKS as u32 + 2));
+    check()?;
+    let sent: Vec<Instant> = times.try_iter().skip(1).take(CLICKS).collect();
+    for (name, heard) in names.iter().zip(&heard) {
+        let heard = lock(heard);
+        let mut delays: Vec<_> = sent.iter().filter_map(|s| heard.delay(*s)).collect();
+        delays.sort_unstable();
+        let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+        match (delays.first(), delays.last()) {
+            (Some(first), Some(last)) => println!(
+                "{name}: {} of {} clicks, delay: median {:.1} ms, shortest {:.1} ms, longest {:.1} ms",
+                delays.len(),
+                sent.len(),
+                ms(delays[delays.len() / 2]),
+                ms(*first),
+                ms(*last),
+            ),
+            _ => println!("{name}: no click arrived"),
+        }
+    }
+
+    tone.store(true, Ordering::Relaxed);
+    std::thread::sleep(SETTLE);
+    clear();
+    std::thread::sleep(time);
+    check()?;
+    for (name, heard) in names.iter().zip(&heard) {
+        let samples = &lock(heard).samples;
+        println!(
+            "{name}: {} breaks in {:.1} s of the tone, level {:.4}",
+            breaks(samples, SAMPLE_RATE),
+            samples.len() as f32 / SAMPLE_RATE as f32,
+            tone_level(samples, SAMPLE_RATE),
+        );
+    }
+
+    let levels = |what: &str| -> Result<(), Failure> {
+        std::thread::sleep(SETTLE);
+        clear();
+        std::thread::sleep(Duration::from_secs(1));
+        check()?;
+        let each = names.iter().zip(&heard).map(|(name, heard)| {
+            let level = tone_level(&lock(heard).samples, SAMPLE_RATE);
+            format!("{name} {level:.4}")
+        });
+        println!("{what}: {}", each.collect::<Vec<_>>().join(", "));
+        Ok(())
+    };
+    volume.set(0.5)?;
+    levels("at 50 %")?;
+    volume.set(1.0)?;
+    volume.mute()?;
+    levels("muted")?;
+    volume.set(1.0)?;
+
+    drop(player);
+    std::thread::sleep(Duration::from_secs(3));
+    check()?;
+    let _player = play()?;
+    levels("after 3 s in which nobody played")
+}
+
 fn main() -> ExitCode {
     let command = match parse(std::env::args().skip(1)) {
         Ok(command) => command,
@@ -731,6 +950,7 @@ fn main() -> ExitCode {
             gain_db,
         } => pass(route, *music, *seconds, *gain_db),
         Command::CableVolume => cable_volume(),
+        Command::Loopback { seconds } => loopback(Duration::from_secs(*seconds)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -942,6 +1162,12 @@ mod tests {
         let read = |line: &str| parse(line.split_whitespace().map(str::to_owned));
         assert_eq!(read("list"), Ok(Command::List));
         assert_eq!(read("cable-volume"), Ok(Command::CableVolume));
+        assert_eq!(read("loopback"), Ok(Command::Loopback { seconds: 30 }));
+        assert_eq!(
+            read("loopback --seconds 5"),
+            Ok(Command::Loopback { seconds: 5 })
+        );
+        assert!(read("loopback --music").is_err());
         let route = |shared| Route {
             mic: "fifine".to_owned(),
             out: "razer".to_owned(),
@@ -979,6 +1205,38 @@ mod tests {
             *x += 0.1 * (i as f32 * TONE_HZ / 48_000.0 * TAU).sin();
         }
         assert!((tone_level(&signal, 48_000) - 0.1).abs() < 0.002);
+    }
+
+    #[test]
+    fn a_click_is_there_when_the_piece_with_its_beginning_arrives() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut signal = vec![0.0; 48_000];
+        add(&mut signal, 1000, &click(), 0.25);
+        let mut heard = Heard::default();
+        // Pieces of 10 ms; sample 1000 is in the third.
+        for (i, piece) in signal.chunks(480).enumerate() {
+            heard.add(piece.iter().copied(), at(100 + 10 * i as u64));
+        }
+        assert_eq!(heard.delay(at(95)), Some(Duration::from_millis(25)));
+        assert_eq!(heard.delay(at(400)), None);
+    }
+
+    #[test]
+    fn counts_every_place_where_the_tone_breaks() {
+        let tone = |from: usize, count: usize| {
+            (from..from + count).map(|i| 0.1 * (i as f32 * TONE_HZ / 48_000.0 * TAU).sin())
+        };
+        let whole: Vec<f32> = tone(0, 48_000).collect();
+        assert_eq!(breaks(&whole, 48_000), 0);
+        // A lost piece, a repeated one and a hole.
+        let lost: Vec<f32> = tone(0, 9_000).chain(tone(9_010, 9_000)).collect();
+        assert_eq!(breaks(&lost, 48_000), 1);
+        let again: Vec<f32> = tone(0, 9_000).chain(tone(8_990, 9_000)).collect();
+        assert_eq!(breaks(&again, 48_000), 1);
+        let mut hole = whole.clone();
+        hole[20_000..20_480].fill(0.0);
+        assert!(breaks(&hole, 48_000) >= 1);
     }
 
     #[test]

@@ -7,6 +7,12 @@ use std::sync::{Arc, Mutex};
 use crate::{Endpoints, RouteError, RouteRole};
 
 pub const CABLE: &str = "cable";
+/// The second playback end of the usual cable, and a cable that belongs to somebody else.
+pub const CABLE_16: &str = "cable-16";
+pub const CABLE_A: &str = "cable-a";
+/// This app's own speaker, and the id it gets when its driver is replaced.
+pub const OWN: &str = "own-1";
+pub const OWN_REPLACED: &str = "own-2";
 
 #[derive(Default)]
 struct Inner {
@@ -27,14 +33,25 @@ pub struct Fake(Arc<Mutex<Inner>>);
 impl Fake {
     /// Console is on `desk`, multimedia on `headset`; `first` is the first real speaker.
     pub fn new() -> Self {
-        let present = ["desk", "headset", "first", "picked", "other", CABLE];
+        let present = [
+            "desk",
+            "headset",
+            "first",
+            "picked",
+            "other",
+            CABLE,
+            CABLE_16,
+            CABLE_A,
+            OWN,
+            OWN_REPLACED,
+        ];
         Self(Arc::new(Mutex::new(Inner {
             defaults: HashMap::from([
                 (RouteRole::Console, "desk".into()),
                 (RouteRole::Multimedia, "headset".into()),
             ]),
             present: present.map(String::from).into(),
-            volumes: HashMap::from([(CABLE.into(), (0.4, false))]),
+            volumes: HashMap::from([(CABLE.into(), (0.4, false)), (OWN.into(), (0.4, false))]),
             first_real: Some("first".into()),
             ..Inner::default()
         })))
@@ -107,6 +124,12 @@ impl Endpoints for Fake {
         self.0.lock().unwrap().first_real.clone()
     }
     fn is_cable(&self, id: &str) -> bool {
-        id == CABLE
+        id == CABLE_A || self.is_usual_cable(id)
+    }
+    fn is_usual_cable(&self, id: &str) -> bool {
+        [CABLE, CABLE_16].contains(&id) || self.is_own_speaker(id)
+    }
+    fn is_own_speaker(&self, id: &str) -> bool {
+        [OWN, OWN_REPLACED].contains(&id)
     }
 }

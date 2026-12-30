@@ -107,8 +107,21 @@ function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
   const { running, cableInstalled, latencyMs } = app;
   const listening = app.mode === 'listen';
   const busy = useSession((s) => s.busy);
-  const { start, stop } = useSession.getState();
+  const { start, stop, run } = useSession.getState();
 
+  const installCable = (
+    <>
+      Cần{' '}
+      <button
+        type="button"
+        className="text-ink underline"
+        onClick={() => void run((api) => api.installCable())}
+      >
+        cài VB-CABLE
+      </button>{' '}
+      trước
+    </>
+  );
   const status = busy
     ? busy === 'start'
       ? 'Đang bật…'
@@ -120,7 +133,11 @@ function PowerButton({ app, ready }: { app: AppState; ready: boolean }) {
           : 'Đang bật'
         : `Trễ ước tính ${Math.round(latencyMs)} ms`
       : !cableInstalled
-        ? 'Cần cài VB-CABLE trước'
+        ? app.notices.includes('cableInstalling')
+          ? 'Đang cài VB-CABLE…'
+          : app.notices.includes('cableOff')
+            ? 'VB-CABLE đang bị tắt'
+            : installCable
         : !ready
           ? listening
             ? 'Hãy chọn loa'

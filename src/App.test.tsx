@@ -48,8 +48,15 @@ describe('turning sound on and off', () => {
   });
 
   test('without VB-CABLE it cannot be turned on', async () => {
-    await open({ cableInstalled: false, notices: ['cableMissing'] });
+    await open({ cableInstalled: false });
     expect(button('Bật tiếng').disabled).toBe(true);
+    // Stays when the notice has gone.
+    fireEvent.click(button('cài VB-CABLE'));
+    await waitFor(() => expect(fakeApi.installCable).toHaveBeenCalledOnce());
+    change({ cableInstalled: false, notices: ['cableInstalling'] });
+    expect(screen.getByText('Đang cài VB-CABLE…')).toBeTruthy();
+    change({ cableInstalled: false, notices: ['cableOff'] });
+    expect(screen.getByText('VB-CABLE đang bị tắt')).toBeTruthy();
   });
 
   test('sound can always be turned off, even when a device is gone', async () => {
@@ -133,7 +140,16 @@ describe('faders', () => {
 
 describe('notices', () => {
   const all: [Notice, RegExp, string?, (() => unknown)?][] = [
-    ['cableMissing', /VB-CABLE/, 'Mở trang tải', () => fakeApi.openLink.mock.calls],
+    [
+      'cableMissing',
+      /VB-CABLE.*VB-Audio.*www\.vb-cable\.com.*donationware.*giấy phép.*vb-cable\\readme\.txt/,
+      'Cài VB-CABLE',
+      () => fakeApi.installCable.mock.calls,
+    ],
+    ['cableInstalling', /Yes/],
+    ['cableRestart', /khởi động lại máy/],
+    ['cableOff', /đang bị tắt/, 'Mở cài đặt âm thanh', () => fakeApi.openLink.mock.calls],
+    ['cableUnneeded', /không cần VB-CABLE nữa/],
     ['defaultTaken', /giành/, 'Chuyển lại', () => fakeApi.reclaimDefault.mock.calls],
     ['fxsoundRunning', /FxSound/],
     ['deckstudioMic', /DeckStudio/],
@@ -148,7 +164,7 @@ describe('notices', () => {
     ['recordError', /thu/],
   ];
   const links: Partial<Record<Notice, string>> = {
-    cableMissing: 'cable',
+    cableOff: 'sound-settings',
     policyFailed: 'sound-settings',
   };
 
