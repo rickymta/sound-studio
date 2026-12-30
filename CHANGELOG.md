@@ -2,7 +2,7 @@
 
 Các thay đổi đáng chú ý của SoundStudio.
 
-## Chưa phát hành
+## v0.0.4 - 2026-12-30
 
 - Bộ cài kèm sẵn **VB-CABLE** nguyên gốc của VB-Audio (www.vb-cable.com, donationware). Máy chưa có thì bộ cài hỏi để cài luôn, không phải tải thêm. Gỡ SoundStudio thì VB-CABLE vẫn ở lại.
 - Trong danh sách micro của Windows, CABLE Output nay hiện là **SoundStudio Output (VB-Audio Virtual Cable)**. Gỡ app thì tên cũ trở lại. App nào nhớ "CABLE Output" theo tên thì phải chọn lại một lần.
