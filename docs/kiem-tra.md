@@ -34,6 +34,10 @@ Chỉ ghi "Đạt" khi đã làm thật. Phần tự động (`cargo test`, `pnp
 | Ctrl+Alt+X khi app ẩn | Bật tắt ngay | Chưa làm |
 | Rút rồi cắm lại micro khi xuyên âm | Nhạc vẫn chạy, micro tự nối lại | Chưa làm |
 | Bộ cài trên máy chưa có VB-CABLE, chọn Yes | VB-CABLE được cài, trang cuối đề nghị khởi động lại, hai đầu mang tên SoundStudio, app tự bật tiếng | Đạt trong máy ảo Windows 11 22H2, ngày 2026-12-29. `VBCABLE_Setup_x64.exe -i -h` cài im lặng; VB-Audio không ghi hai tham số này trong tài liệu. Chưa phát nhạc thử |
-| Cài đè khi đã có VB-CABLE | Không hỏi, VB-CABLE giữ nguyên | Đạt trong máy ảo |
-| VB-CABLE không cài được | SoundStudio vẫn cài xong; nút trong app mở bộ cài kèm sẵn | Đạt trong máy ảo, giả lập bằng cách khoá file setup. Chưa thử bấm No ở câu hỏi quyền của Windows |
+| Cài đè khi đã có VB-CABLE, cả khi v0.0.3 đang chạy | Không hỏi về VB-CABLE, app chạy lại, đầu thu mang tên SoundStudio Output | Đạt trong máy ảo |
+| VB-CABLE không cài được | SoundStudio vẫn cài xong; nút trong app cài lại được | Đạt trong máy ảo. Chưa thử bấm No ở câu hỏi quyền của Windows |
+| File setup của VB-CABLE bị tráo, hoặc có DLL lạ trong thư mục | Không chạy, nói rõ lý do | Đạt trong máy ảo: setup bị tráo thử từ bộ cài, DLL lạ thử từ nút trong app |
+| Cài VB-CABLE bằng nút trong app | Tiếng tắt trong lúc cài, hai đầu mang tên SoundStudio, sau khi khởi động lại app tự bật tiếng | Đạt trong máy ảo. Chạy ba lần; ở một lần, 10 giây sau khi mở app vẫn chưa có tiếng, chưa rõ lý do |
+| Loa và micro mặc định khi cài VB-CABLE | Giữ nguyên | Đạt trong máy ảo: Windows không tự đổi, cả lúc cài lẫn sau khi khởi động lại. Cố ý chuyển sang cáp trong lúc cài thì app trả lại trong vài giây. Chưa thử máy chỉ có tai nghe Bluetooth |
+| Tắt đầu thu của VB-CABLE trong Windows rồi bấm Cài VB-CABLE | Báo đang bị tắt, có nút mở cài đặt âm thanh | Đạt trong máy ảo |
 | Gỡ SoundStudio, cả khi app đang chạy | Hai tên cũ trở lại, VB-CABLE còn nguyên | Đạt trong máy ảo |
